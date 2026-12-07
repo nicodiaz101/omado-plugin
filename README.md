@@ -23,7 +23,7 @@ Displays your daily tasks ("My Day") directly in your top status bar with instan
 - **Multilingual & System Integration**:
   - Follows Omarchy's system language live via native `Commons.Translations` (English, Spanish, etc.).
 - **Omarchy Quattro Visual Language**:
-  - Uses native Omarchy components (`PopupCard`, `PanelHero`, `PanelSectionHeader`, `TextField`).
+  - Uses native Omarchy components (`KeyboardPanel`, `PanelHero`, `PanelSectionHeader`) paired with a custom clipboard-safe task input field.
   - Follows dynamic system theming (`Theme.*`) and typography.
   - Minimalist circular checkboxes (`radius: width / 2`) and clean Unicode iconography.
 - **Task Management in the Bar**:
@@ -98,7 +98,7 @@ If you are developing or testing local changes:
 
 1. Clone or copy into the user plugins directory:
    ```bash
-   git clone -b 2.0 https://github.com/nicodiaz101/omado-plugin.git ~/.config/omarchy/plugins/omado.panel
+   git clone https://github.com/nicodiaz101/omado-plugin.git ~/.config/omarchy/plugins/omado.panel
    ```
 
 2. Validate the plugin manifest:
@@ -120,19 +120,17 @@ Any edits saved in `~/.config/omarchy/plugins/omado.panel/` are hot-reloaded aut
 
 ```text
 omado-plugin/
-├── manifest.json       # Omarchy Quattro plugin contract (ID: omado.panel, version 2.0.0)
+├── manifest.json       # Omarchy Quattro plugin contract (ID: omado.panel, version 2.0.1)
 ├── BarWidget.qml       # Top bar widget (counter badge, click-toggle, D-Bus listeners)
-├── Panel.qml           # Floating popup card (NLP quick add, overdue tasks, task list, inline delete)
-├── Model.js            # State store, D-Bus method invocations, countdown & filters
-├── Theme.qml           # Palette fallback mapping
-├── i18n/               # Flat JSON translation catalogs
-│   ├── en.json         # English catalog
-│   ├── es.json         # Spanish base catalog
-│   └── es-MX.json      # Spanish (Mexico/Latin America) catalog
+├── Panel.qml           # Floating keyboard panel (clipboard-safe quick add, overdue tasks, task list, inline delete)
+├── Model.js            # State store, D-Bus method invocations, sanitization, countdown & filters
+├── preview.png         # Marketplace preview screenshot
+├── LICENSE             # GPLv3 license
 ├── README.md           # User & installation documentation
-├── SPECS.md            # Technical specifications
-├── AGENTS.md           # AI Agent guidelines and rules
-└── ROADMAP.md          # Feature roadmap and milestones
+└── i18n/               # Flat JSON translation catalogs
+    ├── en.json         # English catalog
+    ├── es.json         # Spanish base catalog
+    └── es-MX.json      # Spanish (Mexico/Latin America) catalog
 ```
 
 ---

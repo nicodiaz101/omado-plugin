@@ -37,23 +37,25 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : "sans-serif"
 
   property bool isSubmitting: false
+  property bool hasCountdown: false
 
   function submitNewTask() {
       if (root.isSubmitting) return;
-      var txt = newTaskInput.text.trim();
+      var txt = Model.sanitizeInput(newTaskInput.text);
       if (txt.length === 0) return;
       root.isSubmitting = true;
       Model.createTask(txt, true, function(success, taskId) {
           root.isSubmitting = false;
           if (success) {
-              newTaskInput.text = "";
+              newTaskInput.setText("");
+              newTaskInput.cursor = 0;
           }
       });
   }
 
   Timer {
       interval: 1000
-      running: true
+      running: root.hasCountdown
       repeat: true
       onTriggered: {
           root.countdownTick++;
@@ -63,6 +65,7 @@ Panel {
                   root.tasks = Model.getVisibleTasks();
               }
           }
+          root.hasCountdown = Model.hasRecentlyCompletedTasks();
       }
   }
 
@@ -92,6 +95,7 @@ Panel {
               fontFamily: root.fontFamily
               iconComponent: Component {
                   Text {
+                      textFormat: Text.PlainText
                       text: "\u2713"
                       color: theme.accent
                       font.pixelSize: Style.font.display
@@ -99,31 +103,197 @@ Panel {
               }
           }
 
-          // Quick Task Creation (Natural Language)
+          // Quick Task Creation (Natural Language, clipboard-safe FocusScope editor)
           Row {
               width: parent.width
               height: 32
               spacing: 6
 
-              TextField {
+              FocusScope {
                   id: newTaskInput
                   width: parent.width - 34
                   height: 32
-                  placeholderText: strings.t("panel.add_task_placeholder", "Add a task for today...")
-                  foreground: root.foregroundColor
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.body
                   activeFocusOnTab: true
-                  selectByMouse: true
 
-                  onAccepted: root.submitNewTask()
-                  Keys.onEscapePressed: function(event) {
-                      if (text.length > 0) {
-                          text = "";
+                  property string text: ""
+                  property string placeholderText: strings.t("panel.add_task_placeholder", "Add a task for today...")
+                  property int maxLength: Model.MAX_INPUT_LENGTH
+                  property int cursor: 0
+
+                  readonly property var _borderSpec: Border.controlSpec(
+                      newTaskInput.activeFocus ? "focus" : (inputHover.containsMouse ? "hover-cursor" : "normal"),
+                      root.foregroundColor,
+                      theme.accent
+                  )
+
+                  onTextChanged: if (cursor > text.length) cursor = text.length
+                  onActiveFocusChanged: if (activeFocus) cursor = text.length
+
+                  function setText(next) {
+                      text = Model.stripControlChars(next).substring(0, maxLength);
+                  }
+
+                  function insert(chunk) {
+                      var at = Math.min(Math.max(0, cursor), text.length);
+                      var room = maxLength - text.length;
+                      if (room <= 0) return;
+                      var piece = Model.stripControlChars(chunk).substring(0, room);
+                      if (piece.length === 0) return;
+                      setText(text.substring(0, at) + piece + text.substring(at));
+                      cursor = Math.min(text.length, at + piece.length);
+                  }
+
+                  function deleteBefore(wholeWord) {
+                      if (cursor <= 0) return;
+                      var from = cursor - 1;
+                      if (wholeWord) {
+                          while (from > 0 && text.charAt(from) === " ") from--;
+                          while (from > 0 && text.charAt(from - 1) !== " ") from--;
+                      }
+                      var at = cursor;
+                      setText(text.substring(0, from) + text.substring(at));
+                      cursor = from;
+                  }
+
+                  function deleteAt() {
+                      if (cursor >= text.length) return;
+                      setText(text.substring(0, cursor) + text.substring(cursor + 1));
+                  }
+
+                  Keys.onPressed: function(event) {
+                      var ctrl = !!(event.modifiers & Qt.ControlModifier);
+                      var shift = !!(event.modifiers & Qt.ShiftModifier);
+
+                      if ((ctrl && (event.key === Qt.Key_V || event.key === Qt.Key_Y))
+                              || (shift && event.key === Qt.Key_Insert)) {
+                          // Never read QClipboard or trigger Wayland clipboard offers.
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Escape) {
+                          if (text.length > 0) {
+                              setText("");
+                              cursor = 0;
+                          } else {
+                              root.close();
+                          }
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                          root.submitNewTask();
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                          event.accepted = false;
+                      } else if (event.key === Qt.Key_Backspace) {
+                          deleteBefore(ctrl);
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Delete) {
+                          deleteAt();
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Left) {
+                          cursor = Math.max(0, cursor - 1);
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Right) {
+                          cursor = Math.min(text.length, cursor + 1);
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_Home) {
+                          cursor = 0;
+                          event.accepted = true;
+                      } else if (event.key === Qt.Key_End) {
+                          cursor = text.length;
+                          event.accepted = true;
+                      } else if (ctrl && event.key === Qt.Key_U) {
+                          setText("");
+                          cursor = 0;
+                          event.accepted = true;
+                      } else if (!ctrl && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier)) && event.text !== "") {
+                          var clean = Model.stripControlChars(event.text);
+                          if (clean.length > 0) {
+                              insert(clean);
+                          }
                           event.accepted = true;
                       } else {
-                          root.close();
                           event.accepted = true;
+                      }
+                  }
+
+                  BorderSurface {
+                      anchors.fill: parent
+                      color: Style.controlFill(newTaskInput.activeFocus, inputHover.containsMouse, root.foregroundColor, theme.accent)
+                      borderSpec: newTaskInput._borderSpec
+                      radius: Style.cornerRadius
+                  }
+
+                  MouseArea {
+                      id: inputHover
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      acceptedButtons: Qt.LeftButton
+                      cursorShape: Qt.IBeamCursor
+                      onClicked: newTaskInput.forceActiveFocus()
+                  }
+
+                  TextMetrics {
+                      id: inputValueMetrics
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      text: "Ag"
+                  }
+
+                  TextMetrics {
+                      id: inputCaretMetrics
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.body
+                      text: newTaskInput.text.substring(0, newTaskInput.cursor)
+                  }
+
+                  Item {
+                      id: inputTextClip
+                      anchors.fill: parent
+                      anchors.leftMargin: Style.spacing.controlPaddingX + Border.left(newTaskInput._borderSpec)
+                      anchors.rightMargin: Style.spacing.controlPaddingX + Border.right(newTaskInput._borderSpec)
+                      clip: true
+
+                      readonly property real caretX: inputCaretMetrics.advanceWidth
+                      readonly property real offset: Math.max(0, caretX + Style.space(2) - width)
+
+                      Text {
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: parent.width
+                          visible: newTaskInput.text === ""
+                          textFormat: Text.PlainText
+                          text: newTaskInput.placeholderText
+                          color: Qt.darker(root.foregroundColor, 1.6)
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.body
+                          elide: Text.ElideRight
+                      }
+
+                      Text {
+                          x: -inputTextClip.offset
+                          anchors.verticalCenter: parent.verticalCenter
+                          visible: newTaskInput.text !== ""
+                          textFormat: Text.PlainText
+                          text: newTaskInput.text
+                          color: root.foregroundColor
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.body
+                      }
+
+                      Rectangle {
+                          x: inputTextClip.caretX - inputTextClip.offset
+                          anchors.verticalCenter: parent.verticalCenter
+                          width: Math.max(1, Style.space(1))
+                          height: Math.max(Style.space(10), inputValueMetrics.height - Style.space(2))
+                          visible: newTaskInput.activeFocus && inputCaretTimer.blinkOn
+                          color: root.foregroundColor
+                      }
+
+                      Timer {
+                          id: inputCaretTimer
+                          interval: 530
+                          repeat: true
+                          running: newTaskInput.activeFocus && root.opened
+                          property bool blinkOn: true
+                          onRunningChanged: if (running) blinkOn = true
+                          onTriggered: blinkOn = !blinkOn
                       }
                   }
               }
@@ -157,6 +327,7 @@ Panel {
                   }
 
                   Text {
+                      textFormat: Text.PlainText
                       anchors.centerIn: parent
                       text: "+"
                       color: (addMouse.containsMouse || addBtn.activeFocus) ? theme.background : theme.accent
@@ -213,6 +384,7 @@ Panel {
 
                       Text {
                           id: overdueBullet
+                          textFormat: Text.PlainText
                           text: "\u25CB"
                           color: theme.error
                           font.pixelSize: Style.font.body
@@ -240,7 +412,8 @@ Panel {
                           }
 
                           Text {
-                              text: Model.getFormattedDueDate(overdueItem.modelData.dueDate)
+                              textFormat: Text.PlainText
+                              text: Model.getFormattedDueDate(overdueItem.modelData.dueDate, Commons.I18n.formatLocale)
                               color: theme.error
                               font.pixelSize: Style.font.caption
                               font.family: root.fontFamily
@@ -281,6 +454,7 @@ Panel {
 
                           Text {
                               id: reschedText
+                              textFormat: Text.PlainText
                               anchors.centerIn: parent
                               text: "+ " + strings.t("panel.add_to_my_day", "My Day")
                               color: (reschedMouse.containsMouse || rescheduleBtn.activeFocus) ? theme.background : theme.accent
@@ -313,6 +487,7 @@ Panel {
 
           // Empty state text
           Text {
+              textFormat: Text.PlainText
               visible: root.tasks.length === 0 && root.overdueTasks.length === 0
               text: strings.t("panel.no_pending_tasks", "No pending tasks. All caught up!")
               color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.5)
@@ -410,7 +585,7 @@ Panel {
                       radius: Style.cornerRadius
                       color: taskItem.state === "confirming" ? Qt.rgba(theme.error.r, theme.error.g, theme.error.b, 0.12)
                              : (taskMouse.containsMouse ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.04) : "transparent")
-                      Behavior on color { ColorAnimation { duration: 80 } }
+                      Behavior on color { ColorAnimation { duration: Style.duration(80) } }
                   }
 
                   Rectangle {
@@ -449,10 +624,11 @@ Panel {
                           border.color: taskItem.modelData.isCompleted ? theme.accent : theme.border
                           border.width: 1.5
 
-                          Behavior on color { ColorAnimation { duration: 150 } }
-                          Behavior on border.color { ColorAnimation { duration: 150 } }
+                          Behavior on color { ColorAnimation { duration: Style.duration(150) } }
+                          Behavior on border.color { ColorAnimation { duration: Style.duration(150) } }
 
                           Text {
+                              textFormat: Text.PlainText
                               visible: taskItem.modelData.isCompleted
                               text: "\u2713"
                               color: theme.background
@@ -509,6 +685,7 @@ Panel {
                                   spacing: 3
 
                                   Text {
+                                      textFormat: Text.PlainText
                                       text: "\u25F7"
                                       color: taskItem.modelData.isCompleted ? theme.border : theme.accent
                                       font.pixelSize: 9
@@ -516,6 +693,7 @@ Panel {
                                   }
 
                                   Text {
+                                      textFormat: Text.PlainText
                                       text: taskItem.reminderTime
                                       color: taskItem.modelData.isCompleted ? theme.border : theme.accent
                                       font.pixelSize: Style.font.caption
@@ -529,6 +707,7 @@ Panel {
 
                       Text {
                           id: countdownText
+                          textFormat: Text.PlainText
                           property int _tick: root.countdownTick
                           anchors.right: parent.right
                           anchors.rightMargin: 15
@@ -543,6 +722,7 @@ Panel {
                       // Delete button (✕) visible on hover
                       Text {
                           id: deleteBtn
+                          textFormat: Text.PlainText
                           visible: taskMouse.containsMouse && !taskItem.modelData.isCompleted
                           anchors.right: parent.right
                           anchors.rightMargin: 15
@@ -599,6 +779,7 @@ Panel {
                               color: yesMouse.containsMouse ? theme.error : Qt.rgba(theme.error.r, theme.error.g, theme.error.b, 0.25)
 
                               Text {
+                                  textFormat: Text.PlainText
                                   anchors.centerIn: parent
                                   text: strings.t("panel.yes", "Yes")
                                   color: yesMouse.containsMouse ? theme.background : theme.error
@@ -627,6 +808,7 @@ Panel {
                               border.color: Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.25)
 
                               Text {
+                                  textFormat: Text.PlainText
                                   anchors.centerIn: parent
                                   text: strings.t("panel.no", "No")
                                   color: root.foregroundColor

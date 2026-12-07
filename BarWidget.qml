@@ -12,6 +12,7 @@ BarWidget {
 
   property bool daemonAvailable: false
   property int pendingCount: 0
+  property int monitorRestartBackoffMs: 2000
   
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
 
@@ -41,6 +42,7 @@ BarWidget {
       if (panelLoader.item) {
           panelLoader.item.tasks = Model.getVisibleTasks();
           panelLoader.item.overdueTasks = Model.overdueTasks;
+          panelLoader.item.hasCountdown = Model.hasRecentlyCompletedTasks();
       }
   }
 
@@ -60,18 +62,21 @@ BarWidget {
   }
 
   Component.onDestruction: {
+      refreshDebounceTimer.stop();
+      monitorRestartTimer.stop();
+      dbusMonitor.running = false;
       Model.unregisterHost(root);
   }
 
   Process {
       id: dbusProcTasks
-      command: ["busctl", "--user", "call", "--json=short", "io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "GetTasksForToday"]
+      command: ["busctl", "--user", "--timeout=5s", "call", "--json=short", "io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "GetTasksForToday"]
       stdout: StdioCollector { id: tasksStdout; waitForEnd: true }
       onExited: function(exitCode, exitStatus) {
-          if (exitCode === 0) {
+          if (exitCode === 0 && tasksStdout.text && tasksStdout.text.length <= Model.MAX_DBUS_PAYLOAD_BYTES) {
               try {
                   var res = JSON.parse(tasksStdout.text);
-                  Model.todayTasks = JSON.parse(res.data[0]);
+                  Model.todayTasks = Model.sanitizeTaskList(JSON.parse(res.data[0]));
                   Model.daemonAvailable = true;
                   Model.pendingCount = Model.getPendingTodayCount();
                   root.updateState();
@@ -88,13 +93,13 @@ BarWidget {
 
   Process {
       id: dbusProcOverdue
-      command: ["busctl", "--user", "call", "--json=short", "io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "GetOverdueTasks"]
+      command: ["busctl", "--user", "--timeout=5s", "call", "--json=short", "io.omarchy.OmaDo", "/io/omarchy/OmaDo", "io.omarchy.OmaDo", "GetOverdueTasks"]
       stdout: StdioCollector { id: overdueStdout; waitForEnd: true }
       onExited: function(exitCode, exitStatus) {
-          if (exitCode === 0) {
+          if (exitCode === 0 && overdueStdout.text && overdueStdout.text.length <= Model.MAX_DBUS_PAYLOAD_BYTES) {
               try {
                   var res = JSON.parse(overdueStdout.text);
-                  Model.overdueTasks = JSON.parse(res.data[0]);
+                  Model.overdueTasks = Model.sanitizeTaskList(JSON.parse(res.data[0]));
                   root.updateState();
               } catch(e) {
                   Model.overdueTasks = [];
@@ -105,24 +110,35 @@ BarWidget {
 
   Process {
       id: dbusMonitor
-      command: ["busctl", "--user", "monitor", "io.omarchy.OmaDo"]
+      command: ["busctl", "--user", "monitor", "--match=type='signal',interface='io.omarchy.OmaDo',path='/io/omarchy/OmaDo'"]
       running: true
       stdout: SplitParser {
           onRead: function(data) {
               var line = String(data);
-              if (line.indexOf("Member=TodayTasksChanged") !== -1 || line.indexOf("Member=TasksChanged") !== -1) {
-                  root.refreshTasks();
+              if (line.indexOf("Interface=io.omarchy.OmaDo") !== -1
+                      && (line.indexOf("Member=TodayTasksChanged") !== -1 || line.indexOf("Member=TasksChanged") !== -1)) {
+                  root.monitorRestartBackoffMs = 2000;
+                  refreshDebounceTimer.restart();
               }
           }
       }
       onExited: function(exitCode, exitStatus) {
+          monitorRestartTimer.interval = root.monitorRestartBackoffMs;
+          root.monitorRestartBackoffMs = Math.min(60000, root.monitorRestartBackoffMs * 2);
           monitorRestartTimer.restart();
       }
   }
 
   Timer {
+      id: refreshDebounceTimer
+      interval: 150
+      repeat: false
+      onTriggered: root.refreshTasks()
+  }
+
+  Timer {
       id: monitorRestartTimer
-      interval: 2000
+      interval: root.monitorRestartBackoffMs
       repeat: false
       onTriggered: dbusMonitor.running = true
   }
@@ -172,6 +188,7 @@ BarWidget {
       if ("hostWidget" in target) target.hostWidget = root
       target.tasks = Model.getVisibleTasks()
       target.overdueTasks = Model.overdueTasks
+      target.hasCountdown = Model.hasRecentlyCompletedTasks()
   }
 
   onBarChanged: injectPanel()
