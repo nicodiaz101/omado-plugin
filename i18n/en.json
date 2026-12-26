@@ -1,5 +1,7 @@
 {
   "bar.no_tasks": "✓ No tasks",
+  "bar.setup": "✓ Setup",
+  "bar.off": "✓ Off",
   "bar.tasks": {
     "one": "✓ %1 task",
     "other": "✓ %1 tasks"
@@ -10,10 +12,30 @@
   "panel.pending_tasks": "PENDING TASKS",
   "panel.no_pending_tasks": "No pending tasks. All caught up!",
   "panel.overdue_tasks": "OVERDUE TASKS",
+  "panel.todays_events": "TODAY'S EVENTS",
+  "panel.all_day": "All day",
+  "panel.snoozed": "Zz %1",
   "panel.add_to_my_day": "My Day",
   "panel.reschedule_tooltip": "Add to My Day",
   "panel.delete_confirm": "Delete \"%1\"?",
   "panel.yes": "Yes",
   "panel.no": "No",
-  "panel.open_omado": "Open OmaDo"
+  "panel.open_omado": "Open OmaDo",
+  "panel.update_available": "OmaDo v%1 available",
+  "panel.update_btn": "Update",
+  "panel.updating": "Updating...",
+  "setup.meta_install": "NEEDS ONE-TIME SETUP",
+  "setup.meta_upgrade": "UPGRADE TO V3",
+  "setup.meta_daemon": "DAEMON STOPPED",
+  "setup.desc_install": "Downloads and verifies OmaDo v3 with Ed25519 + SHA-256, enables omado.service, and prepares the bar integration.",
+  "setup.desc_upgrade": "OmaDo v%1 is installed. Upgrade to verified OmaDo v3 to enable P2P mesh sync, timeline events, and floating snooze.",
+  "setup.desc_daemon": "OmaDo is installed, but its background service (omado.service) is stopped. Start it to sync tasks, reminders, and calendar events.",
+  "setup.btn_install": "Set up OmaDo",
+  "setup.btn_upgrade": "Upgrade to OmaDo v3",
+  "setup.btn_start": "Start OmaDo service",
+  "setup.btn_allow_lan": "Allow LAN sync (ufw)",
+  "setup.working": "Installing verified OmaDo...",
+  "setup.starting": "Starting omado.service...",
+  "setup.lan_working": "Configuring ufw...",
+  "setup.report_github": "Report on GitHub"
 }

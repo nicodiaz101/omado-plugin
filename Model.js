@@ -2,16 +2,38 @@
 
 var MAX_DBUS_PAYLOAD_BYTES = 524288;
 var MAX_TASKS = 200;
+var MAX_EVENTS = 50;
 var MAX_TITLE_LENGTH = 512;
 var MAX_ID_LENGTH = 128;
 var MAX_INPUT_LENGTH = 512;
+var MAX_ERROR_LENGTH = 400;
 var MAX_INFLIGHT_CALLS = 8;
 
 var hosts = [];
 var daemonAvailable = false;
+var statusLoaded = false;
 var pendingCount = 0;
 var todayTasks = [];
 var overdueTasks = [];
+var calendarEvents = [];
+var appInfo = {
+    installed: false,
+    binPath: "",
+    installKind: "none",
+    version: "",
+    majorVersion: 0,
+    arch: "",
+    needsSetup: false,
+    needsMajorUpgrade: false,
+    daemonActive: false,
+    daemonEnabled: false,
+    updateAvailable: false,
+    latestVersion: "",
+    requiresMajorConfirmation: false,
+    updateState: "idle",
+    releaseNotesUrl: "",
+    ufwPresent: false
+};
 var recentlyCompleted = {}; // taskId -> { timestamp: Number, secondsLeft: Number }
 var inflightCalls = 0;
 
@@ -23,11 +45,36 @@ function sanitizeInput(rawText) {
     return stripControlChars(rawText).trim().substring(0, MAX_INPUT_LENGTH);
 }
 
+function sanitizeErrorText(rawText) {
+    return stripControlChars(rawText).trim().substring(0, MAX_ERROR_LENGTH);
+}
+
 function isValidTaskId(taskId) {
     return typeof taskId === "string"
         && taskId.length > 0
         && taskId.length <= MAX_ID_LENGTH
         && !/[\x00-\x1f\x7f]/.test(taskId);
+}
+
+function isValidIsoOrDate(val) {
+    return typeof val === "string" && /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(val);
+}
+
+function isValidHexColor(val) {
+    return typeof val === "string" && /^#[0-9A-Fa-f]{6}$/.test(val);
+}
+
+function isSafeHttpUrl(val) {
+    return typeof val === "string"
+        && val.length <= 1024
+        && /^https?:\/\/[^\s<>"'\x00-\x1f\x7f]+$/i.test(val);
+}
+
+function isTrustedIssueUrl(val) {
+    return typeof val === "string"
+        && val.length <= 4096
+        && val.indexOf("https://github.com/nicodiaz101/omado/issues/new?") === 0
+        && !/[\s<>"'\x00-\x1f\x7f]/.test(val);
 }
 
 function sanitizeTaskList(rawList) {
@@ -39,21 +86,101 @@ function sanitizeTaskList(rawList) {
         if (!item || typeof item !== "object" || !isValidTaskId(item.id)) {
             continue;
         }
-        var due = (typeof item.dueDate === "string" && /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(item.dueDate))
-            ? item.dueDate.substring(0, 32)
-            : "";
-        var rem = (typeof item.reminderAt === "string" && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(item.reminderAt))
-            ? item.reminderAt.substring(0, 32)
-            : "";
+        var due = isValidIsoOrDate(item.dueDate) ? item.dueDate.substring(0, 40) : "";
+        var dueAt = isValidIsoOrDate(item.dueAt) ? item.dueAt.substring(0, 40) : "";
+        var rem = isValidIsoOrDate(item.reminderAt) ? item.reminderAt.substring(0, 40) : "";
+        var nextRem = isValidIsoOrDate(item.nextReminderAt) ? item.nextReminderAt.substring(0, 40) : "";
+        var snoozed = isValidIsoOrDate(item.snoozedUntil) ? item.snoozedUntil.substring(0, 40) : "";
         result.push({
             id: item.id,
             title: stripControlChars(item.title).substring(0, MAX_TITLE_LENGTH),
             isCompleted: Boolean(item.isCompleted),
             dueDate: due,
-            reminderAt: rem
+            dueAt: dueAt,
+            dueHasTime: Boolean(item.dueHasTime),
+            reminderAt: rem,
+            nextReminderAt: nextRem,
+            snoozedUntil: snoozed
         });
     }
     return result;
+}
+
+function sanitizeCalendarEvents(rawList) {
+    if (!Array.isArray(rawList)) return [];
+    var result = [];
+    var limit = Math.min(rawList.length, MAX_EVENTS);
+    for (var i = 0; i < limit; i++) {
+        var ev = rawList[i];
+        if (!ev || typeof ev !== "object" || !isValidTaskId(ev.id)) {
+            continue;
+        }
+        if (ev.status === "cancelled") {
+            continue;
+        }
+        var startAt = isValidIsoOrDate(ev.startAt) ? ev.startAt.substring(0, 40) : "";
+        var endAt = isValidIsoOrDate(ev.endAt) ? ev.endAt.substring(0, 40) : "";
+        result.push({
+            id: ev.id,
+            title: stripControlChars(ev.title).substring(0, MAX_TITLE_LENGTH),
+            calendarName: stripControlChars(ev.calendarName).substring(0, 64),
+            calendarColor: isValidHexColor(ev.calendarColor) ? ev.calendarColor : "",
+            location: stripControlChars(ev.location).substring(0, 160),
+            meetingUrl: isSafeHttpUrl(ev.meetingUrl) ? ev.meetingUrl : "",
+            startAt: startAt,
+            endAt: endAt,
+            isAllDay: Boolean(ev.isAllDay)
+        });
+    }
+    return result;
+}
+
+function sanitizeAppInfo(rawObj) {
+    var fallback = {
+        installed: false,
+        binPath: "",
+        installKind: "none",
+        version: "",
+        majorVersion: 0,
+        arch: "",
+        needsSetup: true,
+        needsMajorUpgrade: false,
+        daemonActive: false,
+        daemonEnabled: false,
+        updateAvailable: false,
+        latestVersion: "",
+        requiresMajorConfirmation: false,
+        updateState: "idle",
+        releaseNotesUrl: "",
+        ufwPresent: false
+    };
+    if (!rawObj || typeof rawObj !== "object") return fallback;
+    var ver = typeof rawObj.version === "string" && /^\d+\.\d+\.\d+$/.test(rawObj.version) ? rawObj.version : "";
+    var latest = typeof rawObj.latestVersion === "string" && /^\d+\.\d+\.\d+$/.test(rawObj.latestVersion) ? rawObj.latestVersion : "";
+    var kind = (rawObj.installKind === "pacman" || rawObj.installKind === "user-local" || rawObj.installKind === "dev")
+        ? rawObj.installKind
+        : "none";
+    var major = (typeof rawObj.majorVersion === "number" && isFinite(rawObj.majorVersion) && rawObj.majorVersion >= 0)
+        ? Math.floor(rawObj.majorVersion)
+        : 0;
+    return {
+        installed: Boolean(rawObj.installed),
+        binPath: stripControlChars(rawObj.binPath).substring(0, 256),
+        installKind: kind,
+        version: ver,
+        majorVersion: major,
+        arch: stripControlChars(rawObj.arch).substring(0, 32),
+        needsSetup: Boolean(rawObj.needsSetup),
+        needsMajorUpgrade: Boolean(rawObj.needsMajorUpgrade),
+        daemonActive: Boolean(rawObj.daemonActive),
+        daemonEnabled: Boolean(rawObj.daemonEnabled),
+        updateAvailable: Boolean(rawObj.updateAvailable),
+        latestVersion: latest,
+        requiresMajorConfirmation: Boolean(rawObj.requiresMajorConfirmation),
+        updateState: stripControlChars(rawObj.updateState || "idle").substring(0, 48),
+        releaseNotesUrl: isSafeHttpUrl(rawObj.releaseNotesUrl) ? rawObj.releaseNotesUrl : "",
+        ufwPresent: Boolean(rawObj.ufwPresent)
+    };
 }
 
 function registerHost(host) {
@@ -158,7 +285,6 @@ function toggleTask(taskId, currentCompleted, callback) {
     var newState = !currentCompleted;
     var bStr = newState ? "true" : "false";
 
-    // Optimistic local update
     if (newState === true) {
         recentlyCompleted[taskId] = { timestamp: Date.now(), secondsLeft: 10 };
     } else {
@@ -177,7 +303,6 @@ function toggleTask(taskId, currentCompleted, callback) {
 
     runDBusCall(["ToggleTask", "sb", taskId, bStr], function(success, result) {
         if (!success || result !== true) {
-            // Revert state if daemon rejected or failed (Regla 8)
             notifyHosts("refreshTasks");
             if (callback) callback(false);
             return;
@@ -300,10 +425,49 @@ function deleteTask(taskId, callback) {
     });
 }
 
-function getReminderTime(reminderAt) {
-    if (!reminderAt || typeof reminderAt !== "string") return "";
-    var m = /^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/.exec(reminderAt);
+function formatLocalHHMM(isoStr) {
+    if (!isoStr || typeof isoStr !== "string") return "";
+    // If explicit timezone (Z or +/-HH:MM), parse as Date and convert to local HH:mm
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(isoStr)) {
+        var dt = new Date(isoStr);
+        if (isNaN(dt.getTime())) return "";
+        var hh = (dt.getHours() < 10 ? "0" : "") + dt.getHours();
+        var mm = (dt.getMinutes() < 10 ? "0" : "") + dt.getMinutes();
+        return hh + ":" + mm;
+    }
+    var m = /^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/.exec(isoStr);
     return m ? m[1] : "";
+}
+
+function getReminderTime(reminderAt) {
+    return formatLocalHHMM(reminderAt);
+}
+
+function getTaskTimeBadge(task) {
+    if (!task) return "";
+    if (task.nextReminderAt) {
+        var nr = formatLocalHHMM(task.nextReminderAt);
+        if (nr !== "") return nr;
+    }
+    if (task.dueHasTime && task.dueAt) {
+        var dt = formatLocalHHMM(task.dueAt);
+        if (dt !== "") return dt;
+    }
+    return formatLocalHHMM(task.reminderAt);
+}
+
+function getSnoozeBadge(task) {
+    if (!task || !task.snoozedUntil) return "";
+    return formatLocalHHMM(task.snoozedUntil);
+}
+
+function formatEventTimeRange(ev, allDayLabel) {
+    if (!ev) return "";
+    if (ev.isAllDay) return allDayLabel || "All day";
+    var s = formatLocalHHMM(ev.startAt);
+    var e = formatLocalHHMM(ev.endAt);
+    if (s !== "" && e !== "") return s + "\u2013" + e;
+    return s;
 }
 
 function getFormattedDueDate(dueDate, localeName) {

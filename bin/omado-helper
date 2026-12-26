@@ -1,0 +1,481 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PUBKEY_PATH="$PLUGIN_DIR/pubkey/omado-release.pub"
+API_URL="https://api.github.com/repos/nicodiaz101/omado/releases/latest"
+ISSUES_URL="https://github.com/nicodiaz101/omado/issues/new"
+USER_AGENT="omado-plugin/3.0.0"
+
+PRIVATE_TMP=""
+cleanup() {
+    if [[ -n "$PRIVATE_TMP" && -d "$PRIVATE_TMP" ]]; then
+        rm -rf -- "$PRIVATE_TMP"
+    fi
+}
+trap cleanup EXIT
+
+make_private_tmp() {
+    local base="${XDG_RUNTIME_DIR:-}"
+    if [[ -z "$base" || ! -d "$base" || -L "$base" ]]; then
+        base="/tmp"
+    fi
+    local root="$base/omado-helper-$(id -u)"
+    mkdir -p "$root"
+    chmod 700 "$root"
+    if [[ -L "$root" ]]; then
+        echo "Refusing symlink runtime directory: $root" >&2
+        exit 1
+    fi
+    PRIVATE_TMP="$(mktemp -d "$root/work.XXXXXX")"
+    chmod 700 "$PRIVATE_TMP"
+}
+
+detect_arch() {
+    local m
+    m="$(uname -m)"
+    case "$m" in
+        x86_64|amd64) echo "x86_64" ;;
+        aarch64|arm64) echo "aarch64" ;;
+        *)
+            echo "Unsupported architecture: $m" >&2
+            exit 1
+            ;;
+    esac
+}
+
+find_omado_bin() {
+    if command -v omado >/dev/null 2>&1; then
+        command -v omado
+    elif [[ -x "$HOME/.local/bin/omado" ]]; then
+        echo "$HOME/.local/bin/omado"
+    elif [[ -x "/usr/bin/omado" ]]; then
+        echo "/usr/bin/omado"
+    else
+        echo ""
+    fi
+}
+
+detect_install_kind() {
+    local bin="$1"
+    if [[ -z "$bin" ]]; then
+        echo "none"
+        return
+    fi
+    local real="$bin"
+    if command -v readlink >/dev/null 2>&1; then
+        real="$(readlink -f "$bin" 2>/dev/null || echo "$bin")"
+    fi
+    case "$real" in
+        /usr/*|/opt/*) echo "pacman" ;;
+        "$HOME/.local/"*) echo "user-local" ;;
+        *) echo "dev" ;;
+    esac
+}
+
+parse_semver() {
+    local raw="$1"
+    if [[ "$raw" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+        echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+    else
+        echo ""
+    fi
+}
+
+is_trusted_url() {
+    local url="$1"
+    [[ "$url" =~ ^https://(api\.github\.com|github\.com/nicodiaz101/omado/releases/download/|objects\.githubusercontent\.com/|release-assets\.githubusercontent\.com/) ]]
+}
+
+polkit_expect() {
+    local cmd_text="$1"
+    local reason="$2"
+    if command -v omarchy-shell >/dev/null 2>&1; then
+        omarchy-shell -q omarchy.polkit expect "$cmd_text" "$reason" >/dev/null 2>&1 || true
+    fi
+}
+
+cmd_status() {
+    local bin kind raw_ver ver major daemon_active daemon_enabled upd_json
+    bin="$(find_omado_bin)"
+    kind="$(detect_install_kind "$bin")"
+    raw_ver=""
+    ver=""
+    major=0
+    if [[ -n "$bin" ]]; then
+        raw_ver="$(timeout 3s "$bin" --version 2>/dev/null || true)"
+        ver="$(parse_semver "$raw_ver")"
+        if [[ -n "$ver" ]]; then
+            major="${ver%%.*}"
+        fi
+    fi
+
+    daemon_active="false"
+    daemon_enabled="false"
+    if command -v systemctl >/dev/null 2>&1; then
+        if [[ "$(systemctl --user is-active omado.service 2>/dev/null || true)" == "active" ]]; then
+            daemon_active="true"
+        fi
+        local en_state
+        en_state="$(systemctl --user is-enabled omado.service 2>/dev/null || true)"
+        if [[ "$en_state" == "enabled" || "$en_state" == "static" || "$en_state" == "alias" ]]; then
+            daemon_enabled="true"
+        fi
+    fi
+
+    upd_json=""
+    if command -v busctl >/dev/null 2>&1 && [[ "$daemon_active" == "true" ]]; then
+        upd_json="$(busctl --user --timeout=3s call --json=short io.omarchy.OmaDo /io/omarchy/OmaDo io.omarchy.OmaDo GetUpdateStatus 2>/dev/null || true)"
+    fi
+
+    local ufw_present="false"
+    if command -v ufw >/dev/null 2>&1; then
+        ufw_present="true"
+    fi
+
+    local arch
+    arch="$(uname -m)"
+
+    python3 - "$bin" "$kind" "$ver" "$major" "$daemon_active" "$daemon_enabled" "$upd_json" "$ufw_present" "$arch" <<'PY'
+import json, sys
+
+bin_path, kind, ver, major_s, d_active_s, d_enabled_s, upd_raw, ufw_present_s, arch = sys.argv[1:10]
+installed = bool(bin_path)
+major = int(major_s) if major_s.isdigit() else 0
+daemon_active = (d_active_s == "true")
+daemon_enabled = (d_enabled_s == "true")
+ufw_present = (ufw_present_s == "true")
+
+update_available = False
+latest_version = ""
+requires_major = False
+update_state = "idle"
+release_notes_url = ""
+
+if upd_raw and len(upd_raw) <= 65536:
+    try:
+        outer = json.loads(upd_raw)
+        inner = json.loads(outer["data"][0]) if isinstance(outer.get("data"), list) and outer["data"] else {}
+        if isinstance(inner, dict):
+            update_available = bool(inner.get("updateAvailable", False))
+            lv = inner.get("latestVersion", "")
+            latest_version = lv if isinstance(lv, str) else ""
+            requires_major = bool(inner.get("requiresMajorConfirmation", False))
+            st = inner.get("state", "idle")
+            update_state = st if isinstance(st, str) else "idle"
+            rn = inner.get("releaseNotesUrl", "")
+            release_notes_url = rn if isinstance(rn, str) and rn.startswith("https://") else ""
+    except Exception:
+        pass
+
+out = {
+    "installed": installed,
+    "binPath": bin_path,
+    "installKind": kind,
+    "version": ver,
+    "majorVersion": major,
+    "arch": arch,
+    "needsSetup": not installed,
+    "needsMajorUpgrade": installed and (0 < major < 3),
+    "daemonActive": daemon_active,
+    "daemonEnabled": daemon_enabled,
+    "updateAvailable": update_available,
+    "latestVersion": latest_version,
+    "requiresMajorConfirmation": requires_major,
+    "updateState": update_state,
+    "releaseNotesUrl": release_notes_url,
+    "ufwPresent": ufw_present,
+}
+print(json.dumps(out, separators=(",", ":")))
+PY
+}
+
+cmd_start_daemon() {
+    if ! command -v systemctl >/dev/null 2>&1; then
+        echo "systemctl is not available." >&2
+        exit 1
+    fi
+    systemctl --user daemon-reload
+    systemctl --user enable --now omado.service
+    echo "OmaDo daemon started."
+}
+
+DL_REL_VER=""
+DL_ART_PATH=""
+
+download_verified_asset() {
+    local mode="$1" # "pacman" or "user-local"
+    local arch
+    arch="$(detect_arch)"
+    make_private_tmp
+
+    if [[ ! -f "$PUBKEY_PATH" ]]; then
+        echo "Missing release public key: $PUBKEY_PATH" >&2
+        exit 1
+    fi
+
+    local meta_json="$PRIVATE_TMP/release.json"
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --max-redirs 3 --connect-timeout 10 --max-time 30 --max-filesize 1048576 \
+        -H "Accept: application/vnd.github+json" \
+        -H "User-Agent: $USER_AGENT" \
+        "$API_URL" -o "$meta_json"
+
+    local resolved
+    resolved="$(python3 - "$meta_json" "$arch" "$mode" <<'PY'
+import json, re, sys
+
+meta_path, arch, mode = sys.argv[1:4]
+with open(meta_path, "r", encoding="utf-8") as f:
+    data = json.load(f)
+
+tag = str(data.get("tag_name", "")).strip()
+if tag.startswith("v"):
+    tag = tag[1:]
+if not re.match(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$", tag):
+    sys.exit("Invalid release version tag")
+
+assets = data.get("assets", [])
+if not isinstance(assets, list):
+    sys.exit("Invalid assets list in release metadata")
+
+def find_asset(predicate):
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name", ""))
+        url = str(a.get("browser_download_url", ""))
+        if predicate(name) and url.startswith("https://"):
+            return name, url
+    return "", ""
+
+sums_name, sums_url = find_asset(lambda n: n == "SHA256SUMS")
+sig_name, sig_url = find_asset(lambda n: n == "SHA256SUMS.sig")
+if not sums_url or not sig_url:
+    sys.exit("Release is missing SHA256SUMS or SHA256SUMS.sig")
+
+if mode == "pacman":
+    art_name, art_url = find_asset(lambda n: n.startswith("omado-") and n.endswith(f"-{arch}.pkg.tar.zst"))
+else:
+    art_name, art_url = find_asset(lambda n: n.startswith("omado-v") and n.endswith(f"-linux-{arch}.tar.gz"))
+
+if not art_url:
+    sys.exit(f"Release has no {mode} artifact for {arch}")
+
+print(tag)
+print(art_name)
+print(art_url)
+print(sums_url)
+print(sig_url)
+PY
+)"
+
+    local rel_ver art_name art_url sums_url sig_url
+    mapfile -t _lines <<< "$resolved"
+    rel_ver="${_lines[0]}"
+    art_name="${_lines[1]}"
+    art_url="${_lines[2]}"
+    sums_url="${_lines[3]}"
+    sig_url="${_lines[4]}"
+
+    for u in "$art_url" "$sums_url" "$sig_url"; do
+        if ! is_trusted_url "$u"; then
+            echo "Refusing untrusted download URL: $u" >&2
+            exit 1
+        fi
+    done
+
+    local art_path="$PRIVATE_TMP/$art_name"
+    local sums_path="$PRIVATE_TMP/SHA256SUMS"
+    local sig_path="$PRIVATE_TMP/SHA256SUMS.sig"
+
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --max-redirs 5 --connect-timeout 10 --max-time 30 --max-filesize 65536 \
+        -H "User-Agent: $USER_AGENT" "$sums_url" -o "$sums_path"
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --max-redirs 5 --connect-timeout 10 --max-time 30 --max-filesize 4096 \
+        -H "User-Agent: $USER_AGENT" "$sig_url" -o "$sig_path"
+    curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+        --max-redirs 5 --connect-timeout 10 --max-time 180 --max-filesize 104857600 \
+        -H "User-Agent: $USER_AGENT" "$art_url" -o "$art_path"
+
+    if ! openssl pkeyutl -verify -pubin -rawin -inkey "$PUBKEY_PATH" -in "$sums_path" -sigfile "$sig_path" >/dev/null 2>&1; then
+        echo "Ed25519 signature verification failed for release v$rel_ver." >&2
+        exit 1
+    fi
+
+    local expected_hash actual_hash
+    expected_hash="$(awk -v target="$art_name" '$2 == target || $2 == "*" target { print $1; exit }' "$sums_path")"
+    if [[ ! "$expected_hash" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "Missing SHA-256 entry for $art_name in SHA256SUMS." >&2
+        exit 1
+    fi
+    actual_hash="$(sha256sum "$art_path" | awk '{ print $1 }')"
+    if [[ "${actual_hash,,}" != "${expected_hash,,}" ]]; then
+        echo "SHA-256 checksum mismatch for $art_name." >&2
+        exit 1
+    fi
+
+    DL_REL_VER="$rel_ver"
+    DL_ART_PATH="$art_path"
+}
+
+install_user_local_tarball() {
+    local tar_path="$1"
+    local extract_dir="$PRIVATE_TMP/extracted"
+    mkdir -p "$extract_dir"
+
+    # Reject unsafe archive entries before extracting
+    while IFS= read -r entry; do
+        if [[ "$entry" == /* || "$entry" == *".."* || "$entry" == *\\* ]]; then
+            echo "Unsafe archive entry rejected: $entry" >&2
+            exit 1
+        fi
+    done < <(tar -tzf "$tar_path")
+
+    tar -xzf "$tar_path" -C "$extract_dir"
+    local bin_src
+    bin_src="$(find "$extract_dir" -type f -name omado -path '*/bin/omado' | head -n 1)"
+    if [[ -z "$bin_src" || ! -f "$bin_src" ]]; then
+        echo "Archive did not contain bin/omado." >&2
+        exit 1
+    fi
+
+    mkdir -p "$HOME/.local/bin"
+    local staging="$HOME/.local/bin/.omado.staging.$$"
+    cp -f "$bin_src" "$staging"
+    chmod 755 "$staging"
+    mv -f "$staging" "$HOME/.local/bin/omado"
+
+    if [[ -d "$extract_dir/usr/share" ]]; then
+        mkdir -p "$HOME/.local/share"
+        cp -rf "$extract_dir/usr/share/"* "$HOME/.local/share/"
+    fi
+    if [[ -d "$extract_dir/usr/lib/systemd/user" ]]; then
+        mkdir -p "$HOME/.config/systemd/user"
+        cp -rf "$extract_dir/usr/lib/systemd/user/"* "$HOME/.config/systemd/user/"
+    fi
+}
+
+cmd_install_or_update() {
+    local bin kind mode
+    bin="$(find_omado_bin)"
+    kind="$(detect_install_kind "$bin")"
+    if [[ "$kind" == "dev" ]]; then
+        echo "Development build detected at $bin; automatic replacement is disabled." >&2
+        exit 1
+    fi
+    if [[ "$kind" == "user-local" ]]; then
+        mode="user-local"
+    else
+        mode="pacman"
+    fi
+
+    download_verified_asset "$mode"
+    local rel_ver="$DL_REL_VER"
+    local art_path="$DL_ART_PATH"
+
+    if [[ "$mode" == "user-local" ]]; then
+        install_user_local_tarball "$art_path"
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --user daemon-reload
+            systemctl --user enable --now omado.service || systemctl --user restart omado.service
+        fi
+        echo "Installed verified OmaDo v$rel_ver (user-local)."
+        return
+    fi
+
+    if ! command -v pkexec >/dev/null 2>&1; then
+        echo "pkexec is required to install the system package." >&2
+        exit 1
+    fi
+
+    polkit_expect "pacman -U --noconfirm $art_path" "OmaDo needs to install verified package v$rel_ver"
+    set +e
+    pkexec pacman -U --noconfirm "$art_path"
+    local rc=$?
+    set -e
+    if [[ "$rc" -eq 126 ]]; then
+        exit 126
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        echo "Package installation failed (exit $rc)." >&2
+        exit "$rc"
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        systemctl --user enable omado.service >/dev/null 2>&1 || true
+        systemctl --user restart omado.service
+    fi
+    echo "Installed verified OmaDo v$rel_ver."
+}
+
+cmd_allow_lan() {
+    if ! command -v ufw >/dev/null 2>&1; then
+        echo "ufw is not installed."
+        exit 0
+    fi
+    if ! command -v pkexec >/dev/null 2>&1; then
+        echo "pkexec is required to update firewall rules." >&2
+        exit 1
+    fi
+    local lan_sh='for s in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do ufw allow from "$s" to any port 47831 proto tcp comment "OmaDo Mesh" >/dev/null; ufw allow from "$s" to any port 5353 proto udp comment "OmaDo mDNS" >/dev/null; done'
+    polkit_expect "sh -c '$lan_sh'" "OmaDo needs to allow LAN P2P mesh ports (47831/tcp, 5353/udp) on private subnets"
+    set +e
+    pkexec sh -c "$lan_sh"
+    local rc=$?
+    set -e
+    if [[ "$rc" -eq 126 ]]; then
+        exit 126
+    fi
+    if [[ "$rc" -ne 0 ]]; then
+        echo "Failed to configure ufw LAN rules (exit $rc)." >&2
+        exit "$rc"
+    fi
+    echo "LAN rules configured."
+}
+
+cmd_issue_url() {
+    local err_msg="${1:-}"
+    local arch kernel ver bin
+    arch="$(uname -m)"
+    kernel="$(uname -r)"
+    bin="$(find_omado_bin)"
+    ver=""
+    if [[ -n "$bin" ]]; then
+        ver="$(parse_semver "$(timeout 2s "$bin" --version 2>/dev/null || true)")"
+    fi
+    python3 - "$ISSUES_URL" "$arch" "$kernel" "$ver" "$err_msg" <<'PY'
+import re, sys, urllib.parse
+
+base, arch, kernel, ver, err = sys.argv[1:6]
+err = re.sub(r"[\x00-\x1f\x7f]", " ", err).strip()[:400]
+title = "Setup/Update error in omado-plugin v3"
+body = (
+    "### Environment\n"
+    f"- Plugin: `omado.panel` v3.0.0\n"
+    f"- OmaDo: `{ver or 'not installed'}`\n"
+    f"- Arch: `{arch}`\n"
+    f"- Kernel: `{kernel}`\n\n"
+    "### Error\n"
+    f"```\n{err or 'Unknown setup error'}\n```\n"
+)
+print(base + "?" + urllib.parse.urlencode({"title": title, "body": body}))
+PY
+}
+
+action="${1:-status}"
+shift || true
+case "$action" in
+    status) cmd_status ;;
+    setup|update) cmd_install_or_update ;;
+    start-daemon) cmd_start_daemon ;;
+    allow-lan) cmd_allow_lan ;;
+    issue-url) cmd_issue_url "${1:-}" ;;
+    *)
+        echo "Usage: omado-helper {status|setup|start-daemon|update|allow-lan|issue-url}" >&2
+        exit 1
+        ;;
+esac

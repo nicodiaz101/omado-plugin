@@ -1,5 +1,7 @@
 {
   "bar.no_tasks": "✓ Sin tareas",
+  "bar.setup": "✓ Setup",
+  "bar.off": "✓ Off",
   "bar.tasks": {
     "one": "✓ %1 tarea",
     "other": "✓ %1 tareas"
@@ -10,10 +12,30 @@
   "panel.pending_tasks": "TAREAS PENDIENTES",
   "panel.no_pending_tasks": "No hay tareas pendientes. ¡Todo al día!",
   "panel.overdue_tasks": "TAREAS VENCIDAS",
+  "panel.todays_events": "EVENTOS DE HOY",
+  "panel.all_day": "Todo el día",
+  "panel.snoozed": "Zz %1",
   "panel.add_to_my_day": "Mi Día",
   "panel.reschedule_tooltip": "Agregar a Mi Día",
   "panel.delete_confirm": "¿Eliminar \"%1\"?",
   "panel.yes": "Sí",
   "panel.no": "No",
-  "panel.open_omado": "Abrir OmaDo"
+  "panel.open_omado": "Abrir OmaDo",
+  "panel.update_available": "OmaDo v%1 disponible",
+  "panel.update_btn": "Actualizar",
+  "panel.updating": "Actualizando...",
+  "setup.meta_install": "REQUIERE CONFIGURACIÓN INICIAL",
+  "setup.meta_upgrade": "ACTUALIZAR A V3",
+  "setup.meta_daemon": "SERVICIO DETENIDO",
+  "setup.desc_install": "Descarga y verifica OmaDo v3 con Ed25519 + SHA-256, activa omado.service y prepara la integración con la barra.",
+  "setup.desc_upgrade": "Tienes OmaDo v%1 instalado. Actualiza a OmaDo v3 verificado para habilitar malla P2P, eventos en línea de tiempo y aplazo flotante.",
+  "setup.desc_daemon": "OmaDo está instalado, pero su servicio en segundo plano (omado.service) está detenido. Inícialo para sincronizar tareas, recordatorios y eventos.",
+  "setup.btn_install": "Instalar OmaDo",
+  "setup.btn_upgrade": "Actualizar a OmaDo v3",
+  "setup.btn_start": "Iniciar omado.service",
+  "setup.btn_allow_lan": "Permitir sync LAN (ufw)",
+  "setup.working": "Instalando OmaDo verificado...",
+  "setup.starting": "Iniciando omado.service...",
+  "setup.lan_working": "Configurando ufw...",
+  "setup.report_github": "Reportar en GitHub"
 }

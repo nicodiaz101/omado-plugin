@@ -15,6 +15,38 @@ Panel {
 
   property var tasks: []
   property var overdueTasks: []
+  property var calendarEvents: []
+  property bool daemonAvailable: false
+  property bool statusLoaded: false
+  property var appInfo: ({
+      installed: false,
+      binPath: "",
+      installKind: "none",
+      version: "",
+      majorVersion: 0,
+      arch: "",
+      needsSetup: false,
+      needsMajorUpgrade: false,
+      daemonActive: false,
+      daemonEnabled: false,
+      updateAvailable: false,
+      latestVersion: "",
+      requiresMajorConfirmation: false,
+      updateState: "idle",
+      releaseNotesUrl: "",
+      ufwPresent: false
+  })
+  property bool helperBusy: false
+  property string helperAction: ""
+  property string helperError: ""
+
+  readonly property bool showSetupScreen: Boolean(root.statusLoaded && (root.appInfo.needsSetup === true || root.appInfo.needsMajorUpgrade === true || !root.daemonAvailable))
+  readonly property bool showUpdateBanner: Boolean(!root.showSetupScreen && root.appInfo.updateAvailable === true && root.appInfo.latestVersion !== "")
+  readonly property string setupPrimaryAction: {
+      if (root.appInfo.needsMajorUpgrade === true) return "update";
+      if (root.appInfo.needsSetup === true) return "setup";
+      return "start-daemon";
+  }
 
   property int countdownTick: 0
 
@@ -76,8 +108,8 @@ Panel {
       bar: root.bar
       open: root.opened
       centerOnBar: false
-      focusTarget: newTaskInput
-      
+      focusTarget: root.showSetupScreen ? setupPrimaryBtn : newTaskInput
+
       contentWidth: popup.fittedContentWidth(Style.space(340))
       contentHeight: popup.fittedContentHeight(mainColumn.implicitHeight)
 
@@ -90,7 +122,12 @@ Panel {
 
           PanelHero {
               title: strings.t("panel.title", "OmaDo")
-              meta: strings.t("panel.meta", "TODAY'S TASKS")
+              meta: {
+                  if (root.appInfo.needsSetup === true) return strings.t("setup.meta_install", "NEEDS ONE-TIME SETUP");
+                  if (root.appInfo.needsMajorUpgrade === true) return strings.t("setup.meta_upgrade", "UPGRADE TO V3");
+                  if (root.showSetupScreen) return strings.t("setup.meta_daemon", "DAEMON STOPPED");
+                  return strings.t("panel.meta", "TODAY'S TASKS");
+              }
               foreground: root.foregroundColor
               fontFamily: root.fontFamily
               iconComponent: Component {
@@ -103,11 +140,303 @@ Panel {
               }
           }
 
+          // === SETUP / UPGRADE / REPAIR SCREEN (omarchy-virtual-screens style) ===
+          Column {
+              width: parent.width
+              spacing: Style.space(10)
+              visible: root.showSetupScreen
+
+              Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  text: {
+                      if (root.appInfo.needsMajorUpgrade === true) {
+                          return strings.t("setup.desc_upgrade", "OmaDo v%1 is installed. Upgrade to verified OmaDo v3 to enable P2P mesh sync, timeline events, and floating snooze.").arg(root.appInfo.version || "2.x");
+                      }
+                      if (root.appInfo.needsSetup === true) {
+                          return strings.t("setup.desc_install", "Downloads and verifies OmaDo v3 with Ed25519 + SHA-256, enables omado.service, and prepares the bar integration.");
+                      }
+                      return strings.t("setup.desc_daemon", "OmaDo is installed, but its background service (omado.service) is stopped. Start it to sync tasks, reminders, and calendar events.");
+                  }
+                  color: Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.78)
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                  lineHeight: 1.35
+              }
+
+              // Primary Setup / Upgrade / Start Service button
+              Rectangle {
+                  id: setupPrimaryBtn
+                  width: parent.width
+                  height: 36
+                  radius: Style.cornerRadius
+                  activeFocusOnTab: true
+                  opacity: root.helperBusy ? 0.75 : 1.0
+                  color: (setupPrimaryMouse.containsMouse || setupPrimaryBtn.activeFocus) && !root.helperBusy
+                         ? Qt.darker(theme.accent, 1.1)
+                         : theme.accent
+
+                  Keys.onReturnPressed: function(event) {
+                      if (!root.helperBusy && root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                      event.accepted = true;
+                  }
+                  Keys.onSpacePressed: function(event) {
+                      if (!root.helperBusy && root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                      event.accepted = true;
+                  }
+
+                  Row {
+                      anchors.centerIn: parent
+                      spacing: 8
+
+                      Text {
+                          id: setupSpinGlyph
+                          textFormat: Text.PlainText
+                          visible: root.helperBusy && root.helperAction === root.setupPrimaryAction
+                          text: "󰑓"
+                          color: theme.background
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.body
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          RotationAnimator on rotation {
+                              from: 0
+                              to: 360
+                              duration: Style.duration(900)
+                              loops: Animation.Infinite
+                              running: root.helperBusy && root.helperAction === root.setupPrimaryAction && Style.duration(900) > 0
+                              onRunningChanged: if (!running) setupSpinGlyph.rotation = 0
+                          }
+                      }
+
+                      Text {
+                          textFormat: Text.PlainText
+                          text: {
+                              if (root.helperBusy && root.helperAction === root.setupPrimaryAction) {
+                                  if (root.setupPrimaryAction === "start-daemon") return strings.t("setup.starting", "Starting omado.service...");
+                                  return strings.t("setup.working", "Installing verified OmaDo...");
+                              }
+                              if (root.setupPrimaryAction === "update") return strings.t("setup.btn_upgrade", "Upgrade to OmaDo v3");
+                              if (root.setupPrimaryAction === "setup") return strings.t("setup.btn_install", "Set up OmaDo");
+                              return strings.t("setup.btn_start", "Start OmaDo service");
+                          }
+                          color: theme.background
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.body
+                          font.bold: true
+                          anchors.verticalCenter: parent.verticalCenter
+                      }
+                  }
+
+                  MouseArea {
+                      id: setupPrimaryMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      enabled: !root.helperBusy
+                      cursorShape: root.helperBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                      onClicked: {
+                          if (root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                      }
+                  }
+              }
+
+              // Optional LAN firewall button (ufw)
+              Rectangle {
+                  visible: Boolean(root.appInfo.installed && root.appInfo.ufwPresent && !root.appInfo.needsMajorUpgrade)
+                  width: parent.width
+                  height: 30
+                  radius: Style.cornerRadius
+                  color: lanMouse.containsMouse ? Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.1) : "transparent"
+                  border.color: Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.5)
+                  border.width: 1
+
+                  Text {
+                      textFormat: Text.PlainText
+                      anchors.centerIn: parent
+                      text: (root.helperBusy && root.helperAction === "allow-lan")
+                            ? strings.t("setup.lan_working", "Configuring ufw...")
+                            : strings.t("setup.btn_allow_lan", "Allow LAN sync (ufw)")
+                      color: root.foregroundColor
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                  }
+
+                  MouseArea {
+                      id: lanMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      enabled: !root.helperBusy
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                          if (root.hostWidget) root.hostWidget.runHelperAction("allow-lan");
+                      }
+                  }
+              }
+
+              // FailureNote block (shown only on real error, never on polkit cancel exitCode 126)
+              Rectangle {
+                  visible: root.helperError !== ""
+                  width: parent.width
+                  height: failCol.implicitHeight + 16
+                  radius: Style.cornerRadius
+                  color: Qt.rgba(theme.error.r, theme.error.g, theme.error.b, 0.12)
+                  border.color: Qt.rgba(theme.error.r, theme.error.g, theme.error.b, 0.55)
+                  border.width: 1
+
+                  Column {
+                      id: failCol
+                      anchors.fill: parent
+                      anchors.margins: 8
+                      spacing: 8
+
+                      Text {
+                          width: parent.width
+                          textFormat: Text.PlainText
+                          text: root.helperError
+                          color: theme.error
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          wrapMode: Text.WordWrap
+                      }
+
+                      Rectangle {
+                          width: reportRow.implicitWidth + 16
+                          height: 24
+                          radius: Style.cornerRadius
+                          color: reportMouse.containsMouse ? theme.error : Qt.rgba(theme.error.r, theme.error.g, theme.error.b, 0.22)
+
+                          Row {
+                              id: reportRow
+                              anchors.centerIn: parent
+                              spacing: 6
+
+                              Text {
+                                  textFormat: Text.PlainText
+                                  text: "󰊤"
+                                  color: reportMouse.containsMouse ? theme.background : theme.error
+                                  font.family: root.fontFamily
+                                  font.pixelSize: Style.font.bodySmall
+                                  anchors.verticalCenter: parent.verticalCenter
+                              }
+
+                              Text {
+                                  textFormat: Text.PlainText
+                                  text: strings.t("setup.report_github", "Report on GitHub")
+                                  color: reportMouse.containsMouse ? theme.background : theme.error
+                                  font.family: root.fontFamily
+                                  font.pixelSize: Style.font.caption
+                                  font.bold: true
+                                  anchors.verticalCenter: parent.verticalCenter
+                              }
+                          }
+
+                          MouseArea {
+                              id: reportMouse
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: {
+                                  if (root.hostWidget) root.hostWidget.runHelperAction("report-issue");
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          // === COMPACT UPDATE BANNER (normal view when update available) ===
+          Rectangle {
+              visible: root.showUpdateBanner
+              width: parent.width
+              height: 32
+              radius: Style.cornerRadius
+              color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.14)
+              border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.45)
+              border.width: 1
+
+              Text {
+                  anchors.left: parent.left
+                  anchors.leftMargin: 10
+                  anchors.right: updBannerBtn.left
+                  anchors.rightMargin: 8
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: strings.t("panel.update_available", "OmaDo v%1 available").arg(root.appInfo.latestVersion)
+                  color: theme.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  elide: Text.ElideRight
+              }
+
+              Rectangle {
+                  id: updBannerBtn
+                  anchors.right: parent.right
+                  anchors.rightMargin: 6
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: updBtnRow.implicitWidth + 14
+                  height: 22
+                  radius: Style.cornerRadius
+                  color: updBannerMouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent
+
+                  Row {
+                      id: updBtnRow
+                      anchors.centerIn: parent
+                      spacing: 4
+
+                      Text {
+                          id: updSpinGlyph
+                          textFormat: Text.PlainText
+                          visible: root.helperBusy && root.helperAction === "update"
+                          text: "󰑓"
+                          color: theme.background
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          anchors.verticalCenter: parent.verticalCenter
+
+                          RotationAnimator on rotation {
+                              from: 0
+                              to: 360
+                              duration: Style.duration(900)
+                              loops: Animation.Infinite
+                              running: root.helperBusy && root.helperAction === "update" && Style.duration(900) > 0
+                              onRunningChanged: if (!running) updSpinGlyph.rotation = 0
+                          }
+                      }
+
+                      Text {
+                          textFormat: Text.PlainText
+                          text: (root.helperBusy && root.helperAction === "update")
+                                ? strings.t("panel.updating", "Updating...")
+                                : strings.t("panel.update_btn", "Update")
+                          color: theme.background
+                          font.family: root.fontFamily
+                          font.pixelSize: Style.font.caption
+                          font.bold: true
+                          anchors.verticalCenter: parent.verticalCenter
+                      }
+                  }
+
+                  MouseArea {
+                      id: updBannerMouse
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      enabled: !root.helperBusy
+                      cursorShape: root.helperBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
+                      onClicked: {
+                          if (root.hostWidget) root.hostWidget.runHelperAction("update");
+                      }
+                  }
+              }
+          }
+
           // Quick Task Creation (Natural Language, clipboard-safe FocusScope editor)
           Row {
               width: parent.width
               height: 32
               spacing: 6
+              visible: !root.showSetupScreen
 
               FocusScope {
                   id: newTaskInput
@@ -350,7 +679,7 @@ Panel {
           Column {
               width: parent.width
               spacing: Style.space(4)
-              visible: root.overdueTasks.length > 0
+              visible: !root.showSetupScreen && root.overdueTasks.length > 0
 
               PanelSectionHeader {
                   text: strings.t("panel.overdue_tasks", "OVERDUE TASKS") + " (" + root.overdueTasks.length + ")"
@@ -482,13 +811,13 @@ Panel {
               text: strings.t("panel.pending_tasks", "PENDING TASKS")
               foreground: root.foregroundColor
               fontFamily: root.fontFamily
-              visible: root.tasks.length > 0
+              visible: !root.showSetupScreen && root.tasks.length > 0
           }
 
           // Empty state text
           Text {
               textFormat: Text.PlainText
-              visible: root.tasks.length === 0 && root.overdueTasks.length === 0
+              visible: !root.showSetupScreen && root.tasks.length === 0 && root.overdueTasks.length === 0 && root.calendarEvents.length === 0
               text: strings.t("panel.no_pending_tasks", "No pending tasks. All caught up!")
               color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.5)
               font.pixelSize: Style.font.subtitle
@@ -506,15 +835,16 @@ Panel {
               height: Math.max(0, Math.min(280, taskList.contentHeight > 0 ? taskList.contentHeight : root.tasks.length * 40))
               clip: true
               model: root.tasks
-              visible: root.tasks.length > 0
-              
+              visible: !root.showSetupScreen && root.tasks.length > 0
+
               delegate: Item {
                   id: taskItem
                   required property var modelData
                   required property int index
                   width: taskList.width
-                  readonly property string reminderTime: Model.getReminderTime(modelData.reminderAt)
-                  readonly property bool hasReminder: reminderTime !== ""
+                  readonly property string reminderTime: Model.getTaskTimeBadge(modelData)
+                  readonly property string snoozeTime: Model.getSnoozeBadge(modelData)
+                  readonly property bool hasReminder: reminderTime !== "" || snoozeTime !== ""
                   height: hasReminder ? 46 : 38
                   activeFocusOnTab: true
                   state: "normal"
@@ -665,41 +995,71 @@ Panel {
                               elide: Text.ElideRight
                           }
 
-                          Rectangle {
-                              id: reminderPill
+                          Row {
+                              spacing: 4
                               visible: taskItem.hasReminder
-                              width: reminderRow.implicitWidth + 10
-                              height: 16
-                              radius: 8
-                              color: taskItem.modelData.isCompleted
-                                     ? Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.12)
-                                     : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.15)
-                              border.color: taskItem.modelData.isCompleted
-                                            ? Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.25)
-                                            : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
-                              border.width: 1
 
-                              Row {
-                                  id: reminderRow
-                                  anchors.centerIn: parent
-                                  spacing: 3
+                              Rectangle {
+                                  id: reminderPill
+                                  visible: taskItem.reminderTime !== ""
+                                  width: reminderRow.implicitWidth + 10
+                                  height: 16
+                                  radius: 8
+                                  color: taskItem.modelData.isCompleted
+                                         ? Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.12)
+                                         : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.15)
+                                  border.color: taskItem.modelData.isCompleted
+                                                ? Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.25)
+                                                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.35)
+                                  border.width: 1
 
-                                  Text {
-                                      textFormat: Text.PlainText
-                                      text: "\u25F7"
-                                      color: taskItem.modelData.isCompleted ? theme.border : theme.accent
-                                      font.pixelSize: 9
-                                      anchors.verticalCenter: parent.verticalCenter
+                                  Row {
+                                      id: reminderRow
+                                      anchors.centerIn: parent
+                                      spacing: 3
+
+                                      Text {
+                                          textFormat: Text.PlainText
+                                          text: "\u25F7"
+                                          color: taskItem.modelData.isCompleted ? theme.border : theme.accent
+                                          font.pixelSize: 9
+                                          anchors.verticalCenter: parent.verticalCenter
+                                      }
+
+                                      Text {
+                                          textFormat: Text.PlainText
+                                          text: taskItem.reminderTime
+                                          color: taskItem.modelData.isCompleted ? theme.border : theme.accent
+                                          font.pixelSize: Style.font.caption
+                                          font.family: root.fontFamily
+                                          font.weight: Font.Medium
+                                          anchors.verticalCenter: parent.verticalCenter
+                                      }
                                   }
+                              }
 
-                                  Text {
-                                      textFormat: Text.PlainText
-                                      text: taskItem.reminderTime
-                                      color: taskItem.modelData.isCompleted ? theme.border : theme.accent
-                                      font.pixelSize: Style.font.caption
-                                      font.family: root.fontFamily
-                                      font.weight: Font.Medium
-                                      anchors.verticalCenter: parent.verticalCenter
+                              Rectangle {
+                                  visible: taskItem.snoozeTime !== ""
+                                  width: snzRow.implicitWidth + 10
+                                  height: 16
+                                  radius: 8
+                                  color: Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.08)
+                                  border.color: Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.4)
+                                  border.width: 1
+
+                                  Row {
+                                      id: snzRow
+                                      anchors.centerIn: parent
+                                      spacing: 3
+
+                                      Text {
+                                          textFormat: Text.PlainText
+                                          text: strings.t("panel.snoozed", "Zz %1").arg(taskItem.snoozeTime)
+                                          color: Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.72)
+                                          font.pixelSize: Style.font.caption
+                                          font.family: root.fontFamily
+                                          anchors.verticalCenter: parent.verticalCenter
+                                      }
                                   }
                               }
                           }
@@ -832,8 +1192,100 @@ Panel {
               }
           }
 
+          // Read-only Calendar Events Section (from GetCalendarEventsForToday)
+          Column {
+              width: parent.width
+              spacing: Style.space(4)
+              visible: !root.showSetupScreen && root.calendarEvents.length > 0
+
+              PanelSectionHeader {
+                  text: strings.t("panel.todays_events", "TODAY'S EVENTS")
+                  foreground: root.foregroundColor
+                  fontFamily: root.fontFamily
+              }
+
+              ListView {
+                  id: eventsList
+                  width: parent.width
+                  height: Math.min(132, root.calendarEvents.length * 36)
+                  clip: true
+                  model: root.calendarEvents
+
+                  delegate: Item {
+                      id: evItem
+                      required property var modelData
+                      width: eventsList.width
+                      height: 34
+                      readonly property color evColor: (modelData.calendarColor && modelData.calendarColor !== "")
+                                                       ? Qt.color(modelData.calendarColor)
+                                                       : theme.accent
+
+                      Rectangle {
+                          anchors.fill: parent
+                          anchors.topMargin: 2
+                          anchors.bottomMargin: 2
+                          radius: Style.cornerRadius
+                          color: Qt.rgba(evItem.evColor.r, evItem.evColor.g, evItem.evColor.b, 0.08)
+
+                          Rectangle {
+                              anchors.left: parent.left
+                              anchors.top: parent.top
+                              anchors.bottom: parent.bottom
+                              width: 3
+                              radius: 1.5
+                              color: evItem.evColor
+                          }
+
+                          Column {
+                              anchors.left: parent.left
+                              anchors.leftMargin: 10
+                              anchors.right: evTimeText.left
+                              anchors.rightMargin: 8
+                              anchors.verticalCenter: parent.verticalCenter
+                              spacing: 0
+
+                              Text {
+                                  width: parent.width
+                                  textFormat: Text.PlainText
+                                  text: evItem.modelData.title || ""
+                                  color: root.foregroundColor
+                                  font.family: root.fontFamily
+                                  font.pixelSize: Style.font.bodySmall
+                                  font.weight: Font.Medium
+                                  elide: Text.ElideRight
+                              }
+
+                              Text {
+                                  visible: (evItem.modelData.location || "") !== ""
+                                  width: parent.width
+                                  textFormat: Text.PlainText
+                                  text: evItem.modelData.location || ""
+                                  color: Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.55)
+                                  font.family: root.fontFamily
+                                  font.pixelSize: Style.font.caption
+                                  elide: Text.ElideRight
+                              }
+                          }
+
+                          Text {
+                              id: evTimeText
+                              anchors.right: parent.right
+                              anchors.rightMargin: 8
+                              anchors.verticalCenter: parent.verticalCenter
+                              textFormat: Text.PlainText
+                              text: Model.formatEventTimeRange(evItem.modelData, strings.t("panel.all_day", "All day"))
+                              color: evItem.evColor
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption
+                          }
+                      }
+                  }
+              }
+          }
+
           // Footer
           Button {
+              visible: !root.showSetupScreen
               width: parent.width
               text: strings.t("panel.open_omado", "Open OmaDo")
               foreground: root.foregroundColor

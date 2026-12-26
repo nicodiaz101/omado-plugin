@@ -1,53 +1,25 @@
 # OmaDo-plugin
 
-> Official bar-widget plugin for the **Omarchy** desktop shell, integrating seamlessly with the **OmaDo** task daemon via D-Bus.
+> Official bar-widget plugin for the **Omarchy** desktop shell, integrating with the **OmaDo v3** task daemon via D-Bus.
 
-Displays your daily tasks ("My Day") directly in your top status bar with instant reactive updates, quick task creation with natural language support, overdue task management, inline completion, reminder badges, and fast access to OmaDo.
+Displays your daily tasks (*My Day*), read-only calendar events synced via the OmaDo P2P mesh, natural-language quick add, overdue task management, one-time setup/repair, and signed release update prompts directly in the top bar.
 
-> [!IMPORTANT]
-> **This plugin is a companion bar-widget and REQUIRES [OmaDo](https://github.com/nicodiaz101/omado) (v2.0+) to be installed and running.**  
-> It acts as a thin client over D-Bus. It does not store tasks or perform cloud sync on its own; all task data, SQLite storage, and Microsoft To Do synchronization are managed by the OmaDo background service.
+> [!NOTE]
+> Weather forecasts live exclusively inside the OmaDo desktop app (`omado`). This plugin contains zero weather logic or background polling.
 
 ---
 
 ## Features
 
-- **Native Thin Client**: 100% pure QML and JavaScript. Zero external compilation required.
-- **Reactive D-Bus Integration**: Consumes the `io.omarchy.OmaDo` session bus service. Automatically syncs on `TodayTasksChanged` and `TasksChanged` signals.
-- **Quick Task Creation (Natural Language)**:
-  - Add tasks directly from the bar panel by typing in natural language (e.g. *"Buy milk tomorrow at 5pm"*, *"Revisar informe hoy a las 3pm"*).
-  - Press `Enter` to schedule and add directly to My Day.
-- **Overdue Task Awareness**:
-  - Automatically identifies pending tasks from previous days.
-  - 1-click **"+ My Day"** (*"+ Mi Día"*) action to immediately reschedule overdue tasks into today's list.
-- **Multilingual & System Integration**:
-  - Follows Omarchy's system language live via native `Commons.Translations` (English, Spanish, etc.).
-- **Omarchy Quattro Visual Language**:
-  - Uses native Omarchy components (`KeyboardPanel`, `PanelHero`, `PanelSectionHeader`) paired with a custom clipboard-safe task input field.
-  - Follows dynamic system theming (`Theme.*`) and typography.
-  - Minimalist circular checkboxes (`radius: width / 2`) and clean Unicode iconography.
-- **Task Management in the Bar**:
-  - **Live Counter**: Displays current pending tasks (e.g. `✓ 3`) or status in the bar.
-  - **Reminder Badges**: Shows a styled pill with the scheduled reminder time (`◷ 15:00`) under task titles.
-  - **10-Second Grace Period**: Marking a task complete keeps it visible for 10 seconds with a countdown timer before dismissing, allowing easy undo.
-  - **Inline Delete**: Click `✕` to prompt a non-blocking confirmation directly in the task row (auto-cancels after 5s).
-  - **App Launcher**: Single click button to launch the full OmaDo desktop app.
-
----
-
-## Requirements
-
-1. **Omarchy**
-2. **[OmaDo](https://github.com/nicodiaz101/omado) (v2.0+)**: The core application and daemon must be installed.
-   - The OmaDo background daemon must be active so the plugin can communicate over D-Bus. If for some reason the installer of OmaDo did not add the autostart, you can add it manually:
-     ```bash
-     # Enable and start the OmaDo daemon user service
-     systemctl --user enable --now omado.service
-
-     # Or run the daemon directly
-     omado --daemon &
-     ```
-   - *Note: If OmaDo is not installed or the daemon is stopped, the widget silently displays a dash (`—`) in the bar until the daemon becomes available.*
+- **Thin D-Bus Client + Verified Helper**: QML/JS bar widget talking to `io.omarchy.OmaDo` over the session bus, plus `bin/omado-helper` for one-time setup, starting `omado.service`, optional LAN `ufw` rules (`47831/tcp`, `5353/udp`), and Ed25519 + SHA-256 verified updates (`pubkey/omado-release.pub`).
+- **One-Time Setup / Upgrade / Repair Screen**: Automatically shows `✓ Setup` (or `✓ Off` when `omado.service` is stopped) with a single-click action button, spinner feedback, silent handling of polkit cancellation (`exitCode == 126`), and a `Report on GitHub` link on errors.
+- **Update Banner**: Reacts to `UpdateStateChanged`, displays `✓ N ↑` in the bar, and shows a compact `Update` banner inside the panel.
+- **v3 Tasks & Calendar Events**:
+  - Displays v3 task fields (`dueAt`, `dueHasTime`, `nextReminderAt`, `snoozedUntil`).
+  - Displays read-only `TODAY'S EVENTS` from `GetCalendarEventsForToday` (`textFormat: Text.PlainText`, validated `#RRGGBB` accent colors and `https://` meeting links).
+- **Clipboard-Safe Quick Add**: Natural-language task creation without reading `QClipboard` or triggering Wayland clipboard offers.
+- **10-Second Grace Period & Inline Delete**: Circular checkboxes with 10s undo countdown and inline non-blocking delete confirmation.
+- **Live Multilingual Support**: Uses Omarchy's native `Commons.Translations` (`en`, `es`, `es-MX`).
 
 ---
 
@@ -56,63 +28,8 @@ Displays your daily tasks ("My Day") directly in your top status bar with instan
 ```bash
 omarchy plugin add https://github.com/nicodiaz101/omado-plugin.git --enable
 ```
-*(Alias: `omarchy plugin install https://github.com/nicodiaz101/omado-plugin.git --enable`)*
 
-When prompted, select where to place the widget on your bar (`left`, `center`, or `right` — default is `center`).
-
----
-
-## Managing the Plugin
-
-- **Update to the latest version**:
-  ```bash
-  omarchy plugin update omado.panel
-  ```
-  *(Or run `omarchy plugin update` to update all git-managed plugins)*
-
-- **Move widget position in the bar**:
-  ```bash
-  omarchy bar move omado.panel --section center
-  ```
-
-- **Temporarily disable**:
-  ```bash
-  omarchy plugin disable omado.panel
-  ```
-
-- **Re-enable**:
-  ```bash
-  omarchy plugin enable omado.panel
-  ```
-
-- **Uninstall**:
-  ```bash
-  omarchy plugin remove omado.panel
-  ```
-
----
-
-## Manual Installation (Local Development)
-
-If you are developing or testing local changes:
-
-1. Clone or copy into the user plugins directory:
-   ```bash
-   git clone https://github.com/nicodiaz101/omado-plugin.git ~/.config/omarchy/plugins/omado.panel
-   ```
-
-2. Validate the plugin manifest:
-   ```bash
-   omarchy plugin validate ~/.config/omarchy/plugins/omado.panel
-   ```
-
-3. Reload plugins and enable:
-   ```bash
-   omarchy-shell shell rescanPlugins
-   omarchy plugin enable omado.panel
-   ```
-
-Any edits saved in `~/.config/omarchy/plugins/omado.panel/` are hot-reloaded automatically by `omarchy-shell`.
+If OmaDo v3 is not installed yet, click the widget in the bar and press **Set up OmaDo**.
 
 ---
 
@@ -120,17 +37,15 @@ Any edits saved in `~/.config/omarchy/plugins/omado.panel/` are hot-reloaded aut
 
 ```text
 omado-plugin/
-├── manifest.json       # Omarchy Quattro plugin contract (ID: omado.panel, version 2.0.1)
-├── BarWidget.qml       # Top bar widget (counter badge, click-toggle, D-Bus listeners)
-├── Panel.qml           # Floating keyboard panel (clipboard-safe quick add, overdue tasks, task list, inline delete)
-├── Model.js            # State store, D-Bus method invocations, sanitization, countdown & filters
-├── preview.png         # Marketplace preview screenshot
-├── LICENSE             # GPLv3 license
-├── README.md           # User & installation documentation
-└── i18n/               # Flat JSON translation catalogs
-    ├── en.json         # English catalog
-    ├── es.json         # Spanish base catalog
-    └── es-MX.json      # Spanish (Mexico/Latin America) catalog
+├── manifest.json            # Omarchy plugin contract (ID: omado.panel, version 3.0.0)
+├── BarWidget.qml            # Top bar widget (Setup/Off/Update/Count states, D-Bus listeners)
+├── Panel.qml                # Keyboard panel (Setup/Repair view, Update banner, Tasks, Events)
+├── Model.js                 # D-Bus helpers, strict sanitization, countdown & formatting
+├── bin/omado-helper         # Verified setup/update/daemon/ufw/issue-url helper
+├── pubkey/omado-release.pub # Ed25519 public key for SHA256SUMS.sig verification
+├── i18n/                    # Flat JSON translation catalogs (en, es, es-MX)
+├── LICENSE                  # GPL-3.0-or-later
+└── README.md
 ```
 
 ---
