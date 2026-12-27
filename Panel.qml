@@ -25,8 +25,11 @@ Panel {
       version: "",
       majorVersion: 0,
       arch: "",
+      channel: "latest",
+      ltscPinned: false,
       needsSetup: false,
       needsMajorUpgrade: false,
+      majorUpgradeAvailable: false,
       daemonActive: false,
       daemonEnabled: false,
       updateAvailable: false,
@@ -39,11 +42,12 @@ Panel {
   property bool helperBusy: false
   property string helperAction: ""
   property string helperError: ""
+  property string selectedInstallChannel: "latest"
 
-  readonly property bool showSetupScreen: Boolean(root.statusLoaded && (root.appInfo.needsSetup === true || root.appInfo.needsMajorUpgrade === true || !root.daemonAvailable))
+  readonly property bool showSetupScreen: Boolean(root.statusLoaded && (root.appInfo.needsSetup === true || !root.daemonAvailable))
   readonly property bool showUpdateBanner: Boolean(!root.showSetupScreen && root.appInfo.updateAvailable === true && root.appInfo.latestVersion !== "")
+  readonly property bool showMajorChoiceBanner: Boolean(!root.showSetupScreen && !root.showUpdateBanner && root.appInfo.majorUpgradeAvailable === true && !root.appInfo.ltscPinned)
   readonly property string setupPrimaryAction: {
-      if (root.appInfo.needsMajorUpgrade === true) return "update";
       if (root.appInfo.needsSetup === true) return "setup";
       return "start-daemon";
   }
@@ -124,7 +128,6 @@ Panel {
               title: strings.t("panel.title", "OmaDo")
               meta: {
                   if (root.appInfo.needsSetup === true) return strings.t("setup.meta_install", "NEEDS ONE-TIME SETUP");
-                  if (root.appInfo.needsMajorUpgrade === true) return strings.t("setup.meta_upgrade", "UPGRADE TO V3");
                   if (root.showSetupScreen) return strings.t("setup.meta_daemon", "DAEMON STOPPED");
                   return strings.t("panel.meta", "TODAY'S TASKS");
               }
@@ -150,10 +153,10 @@ Panel {
                   width: parent.width
                   textFormat: Text.PlainText
                   text: {
-                      if (root.appInfo.needsMajorUpgrade === true) {
-                          return strings.t("setup.desc_upgrade", "OmaDo v%1 is installed. Upgrade to verified OmaDo v3 to enable P2P mesh sync, timeline events, and floating snooze.").arg(root.appInfo.version || "2.x");
-                      }
                       if (root.appInfo.needsSetup === true) {
+                          if (root.selectedInstallChannel === "ltsc") {
+                              return strings.t("setup.desc_install_ltsc", "Downloads and verifies OmaDo LTSC (2.x) with Ed25519 + SHA-256, enables omado.service, and prepares the bar integration.");
+                          }
                           return strings.t("setup.desc_install", "Downloads and verifies OmaDo v3 with Ed25519 + SHA-256, enables omado.service, and prepares the bar integration.");
                       }
                       return strings.t("setup.desc_daemon", "OmaDo is installed, but its background service (omado.service) is stopped. Start it to sync tasks, reminders, and calendar events.");
@@ -165,7 +168,53 @@ Panel {
                   lineHeight: 1.35
               }
 
-              // Primary Setup / Upgrade / Start Service button
+              // Channel selector when OmaDo is not installed yet (Latest v3 vs LTSC 2.x)
+              Row {
+                  visible: root.appInfo.needsSetup === true
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  Repeater {
+                      model: [
+                          { id: "latest", label: strings.t("setup.channel_latest", "Latest (v3)") },
+                          { id: "ltsc", label: strings.t("setup.channel_ltsc", "LTSC (2.x)") }
+                      ]
+
+                      delegate: Rectangle {
+                          required property var modelData
+                          readonly property bool selected: root.selectedInstallChannel === modelData.id
+                          width: (parent.width - Style.space(6)) / 2
+                          height: 30
+                          radius: Style.cornerRadius
+                          color: selected
+                                 ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
+                                 : (chSelMouse.containsMouse ? Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.08) : "transparent")
+                          border.color: selected ? theme.accent : Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.5)
+                          border.width: 1
+
+                          Text {
+                              textFormat: Text.PlainText
+                              anchors.centerIn: parent
+                              text: modelData.label
+                              color: selected ? theme.accent : root.foregroundColor
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.bodySmall
+                              font.bold: selected
+                          }
+
+                          MouseArea {
+                              id: chSelMouse
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              enabled: !root.helperBusy
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: root.selectedInstallChannel = modelData.id
+                          }
+                      }
+                  }
+              }
+
+              // Primary Setup / Start Service button
               Rectangle {
                   id: setupPrimaryBtn
                   width: parent.width
@@ -178,11 +227,15 @@ Panel {
                          : theme.accent
 
                   Keys.onReturnPressed: function(event) {
-                      if (!root.helperBusy && root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                      if (!root.helperBusy && root.hostWidget) {
+                          root.hostWidget.runHelperAction(root.setupPrimaryAction, root.setupPrimaryAction === "setup" ? root.selectedInstallChannel : "");
+                      }
                       event.accepted = true;
                   }
                   Keys.onSpacePressed: function(event) {
-                      if (!root.helperBusy && root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                      if (!root.helperBusy && root.hostWidget) {
+                          root.hostWidget.runHelperAction(root.setupPrimaryAction, root.setupPrimaryAction === "setup" ? root.selectedInstallChannel : "");
+                      }
                       event.accepted = true;
                   }
 
@@ -217,8 +270,11 @@ Panel {
                                   if (root.setupPrimaryAction === "start-daemon") return strings.t("setup.starting", "Starting omado.service...");
                                   return strings.t("setup.working", "Installing verified OmaDo...");
                               }
-                              if (root.setupPrimaryAction === "update") return strings.t("setup.btn_upgrade", "Upgrade to OmaDo v3");
-                              if (root.setupPrimaryAction === "setup") return strings.t("setup.btn_install", "Set up OmaDo");
+                              if (root.setupPrimaryAction === "setup") {
+                                  return root.selectedInstallChannel === "ltsc"
+                                         ? strings.t("setup.btn_install_ltsc", "Install OmaDo LTSC")
+                                         : strings.t("setup.btn_install_v3", "Install OmaDo v3");
+                              }
                               return strings.t("setup.btn_start", "Start OmaDo service");
                           }
                           color: theme.background
@@ -236,14 +292,16 @@ Panel {
                       enabled: !root.helperBusy
                       cursorShape: root.helperBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                       onClicked: {
-                          if (root.hostWidget) root.hostWidget.runHelperAction(root.setupPrimaryAction);
+                          if (root.hostWidget) {
+                              root.hostWidget.runHelperAction(root.setupPrimaryAction, root.setupPrimaryAction === "setup" ? root.selectedInstallChannel : "");
+                          }
                       }
                   }
               }
 
               // Optional LAN firewall button (ufw)
               Rectangle {
-                  visible: Boolean(root.appInfo.installed && root.appInfo.ufwPresent && !root.appInfo.needsMajorUpgrade)
+                  visible: Boolean(root.appInfo.installed && root.appInfo.ufwPresent && root.appInfo.majorVersion >= 3)
                   width: parent.width
                   height: 30
                   radius: Style.cornerRadius
@@ -425,7 +483,99 @@ Panel {
                       enabled: !root.helperBusy
                       cursorShape: root.helperBusy ? Qt.ArrowCursor : Qt.PointingHandCursor
                       onClicked: {
-                          if (root.hostWidget) root.hostWidget.runHelperAction("update");
+                          if (root.hostWidget) root.hostWidget.runHelperAction("update", root.appInfo.channel || "latest");
+                      }
+                  }
+              }
+          }
+
+          // === NON-BLOCKING LTSC / V3 CHOICE BANNER (for 2.x without explicit LTSC channel yet) ===
+          Rectangle {
+              visible: root.showMajorChoiceBanner
+              width: parent.width
+              height: majorChoiceCol.implicitHeight + 14
+              radius: Style.cornerRadius
+              color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.12)
+              border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.4)
+              border.width: 1
+
+              Column {
+                  id: majorChoiceCol
+                  anchors.fill: parent
+                  anchors.margins: 7
+                  spacing: 6
+
+                  Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      text: strings.t("panel.v3_choice_title", "OmaDo v%1 (LTSC). Upgrade to v3 or stay on LTSC.").arg(root.appInfo.version || "2.x")
+                      color: root.foregroundColor
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      wrapMode: Text.WordWrap
+                  }
+
+                  Row {
+                      width: parent.width
+                      spacing: 6
+
+                      Rectangle {
+                          width: (parent.width - 6) / 2
+                          height: 24
+                          radius: Style.cornerRadius
+                          color: stayLtscMouse.containsMouse ? Qt.rgba(root.foregroundColor.r, root.foregroundColor.g, root.foregroundColor.b, 0.12) : "transparent"
+                          border.color: Qt.rgba(theme.border.r, theme.border.g, theme.border.b, 0.5)
+                          border.width: 1
+
+                          Text {
+                              textFormat: Text.PlainText
+                              anchors.centerIn: parent
+                              text: strings.t("panel.stay_ltsc", "Stay on LTSC")
+                              color: root.foregroundColor
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption
+                          }
+
+                          MouseArea {
+                              id: stayLtscMouse
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              enabled: !root.helperBusy
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: {
+                                  if (root.hostWidget) root.hostWidget.runHelperAction("set-channel", "ltsc");
+                              }
+                          }
+                      }
+
+                      Rectangle {
+                          width: (parent.width - 6) / 2
+                          height: 24
+                          radius: Style.cornerRadius
+                          color: upgV3Mouse.containsMouse ? Qt.darker(theme.accent, 1.1) : theme.accent
+
+                          Text {
+                              textFormat: Text.PlainText
+                              anchors.centerIn: parent
+                              text: (root.helperBusy && root.helperAction === "update")
+                                    ? strings.t("panel.updating", "Updating...")
+                                    : strings.t("panel.upgrade_v3_short", "Update to v3")
+                              color: theme.background
+                              font.family: root.fontFamily
+                              font.pixelSize: Style.font.caption
+                              font.bold: true
+                          }
+
+                          MouseArea {
+                              id: upgV3Mouse
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              enabled: !root.helperBusy
+                              cursorShape: Qt.PointingHandCursor
+                              onClicked: {
+                                  if (root.hostWidget) root.hostWidget.runHelperAction("update", "latest");
+                              }
+                          }
                       }
                   }
               }

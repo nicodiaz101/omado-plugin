@@ -21,8 +21,11 @@ BarWidget {
       version: "",
       majorVersion: 0,
       arch: "",
+      channel: "latest",
+      ltscPinned: false,
       needsSetup: false,
       needsMajorUpgrade: false,
+      majorUpgradeAvailable: false,
       daemonActive: false,
       daemonEnabled: false,
       updateAvailable: false,
@@ -94,12 +97,15 @@ BarWidget {
       if (!dbusProcOverdue.running) {
           dbusProcOverdue.running = true;
       }
-      if (!dbusProcEvents.running) {
+      if (root.appInfo && root.appInfo.majorVersion > 0 && root.appInfo.majorVersion < 3) {
+          Model.calendarEvents = [];
+          root.calendarEvents = [];
+      } else if (!dbusProcEvents.running) {
           dbusProcEvents.running = true;
       }
   }
 
-  function runHelperAction(action) {
+  function runHelperAction(action, arg) {
       if (root.helperBusy) return;
       if (action === "report-issue") {
           if (!helperIssueProc.running) {
@@ -108,14 +114,19 @@ BarWidget {
           }
           return;
       }
-      if (action !== "setup" && action !== "start-daemon" && action !== "update" && action !== "allow-lan") {
+      if (action !== "setup" && action !== "start-daemon" && action !== "update" && action !== "allow-lan" && action !== "set-channel") {
           return;
+      }
+      var cmd = [root.helperPath, action];
+      if (action === "setup" || action === "update" || action === "set-channel") {
+          var ch = (arg === "ltsc" || arg === "latest") ? arg : "latest";
+          cmd.push(ch);
       }
       root.helperBusy = true;
       root.helperAction = action;
       root.helperError = "";
       root.updateState();
-      helperActionProc.command = [root.helperPath, action];
+      helperActionProc.command = cmd;
       helperActionProc.running = true;
   }
 
@@ -325,7 +336,7 @@ BarWidget {
   Timer {
       id: retryDaemonTimer
       interval: 30000
-      running: !root.daemonAvailable || Boolean(root.appInfo.needsSetup) || Boolean(root.appInfo.needsMajorUpgrade)
+      running: !root.daemonAvailable || Boolean(root.appInfo.needsSetup)
       repeat: true
       onTriggered: {
           root.refreshStatus();
@@ -367,13 +378,14 @@ BarWidget {
   }
 
   readonly property string barLabel: {
-      if (root.appInfo && (root.appInfo.needsSetup || root.appInfo.needsMajorUpgrade)) {
+      if (root.appInfo && root.appInfo.needsSetup) {
           return strings.t("bar.setup", "\u2713 Setup");
       }
       if (!root.daemonAvailable) {
           return strings.t("bar.off", "\u2713 Off");
       }
-      if (root.appInfo && root.appInfo.updateAvailable) {
+      var hasBanner = Boolean(root.appInfo && (root.appInfo.updateAvailable || (root.appInfo.majorUpgradeAvailable && !root.appInfo.ltscPinned)));
+      if (hasBanner) {
           return root.pendingCount > 0 ? ("\u2713 " + root.pendingCount + " \u2191") : "\u2713 \u2191";
       }
       return root.pendingCount > 0 ? ("\u2713 " + root.pendingCount) : strings.t("bar.no_tasks", "\u2713 No tasks");

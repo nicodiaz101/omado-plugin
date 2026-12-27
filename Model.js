@@ -23,8 +23,11 @@ var appInfo = {
     version: "",
     majorVersion: 0,
     arch: "",
+    channel: "latest",
+    ltscPinned: false,
     needsSetup: false,
     needsMajorUpgrade: false,
+    majorUpgradeAvailable: false,
     daemonActive: false,
     daemonEnabled: false,
     updateAvailable: false,
@@ -143,8 +146,11 @@ function sanitizeAppInfo(rawObj) {
         version: "",
         majorVersion: 0,
         arch: "",
+        channel: "latest",
+        ltscPinned: false,
         needsSetup: true,
         needsMajorUpgrade: false,
+        majorUpgradeAvailable: false,
         daemonActive: false,
         daemonEnabled: false,
         updateAvailable: false,
@@ -160,6 +166,7 @@ function sanitizeAppInfo(rawObj) {
     var kind = (rawObj.installKind === "pacman" || rawObj.installKind === "user-local" || rawObj.installKind === "dev")
         ? rawObj.installKind
         : "none";
+    var ch = (rawObj.channel === "ltsc" || rawObj.channel === "latest") ? rawObj.channel : "latest";
     var major = (typeof rawObj.majorVersion === "number" && isFinite(rawObj.majorVersion) && rawObj.majorVersion >= 0)
         ? Math.floor(rawObj.majorVersion)
         : 0;
@@ -170,8 +177,11 @@ function sanitizeAppInfo(rawObj) {
         version: ver,
         majorVersion: major,
         arch: stripControlChars(rawObj.arch).substring(0, 32),
+        channel: ch,
+        ltscPinned: Boolean(rawObj.ltscPinned),
         needsSetup: Boolean(rawObj.needsSetup),
-        needsMajorUpgrade: Boolean(rawObj.needsMajorUpgrade),
+        needsMajorUpgrade: false,
+        majorUpgradeAvailable: Boolean(rawObj.majorUpgradeAvailable || (Boolean(rawObj.installed) && major > 0 && major < 3)),
         daemonActive: Boolean(rawObj.daemonActive),
         daemonEnabled: Boolean(rawObj.daemonEnabled),
         updateAvailable: Boolean(rawObj.updateAvailable),

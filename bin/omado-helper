@@ -4,9 +4,57 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PUBKEY_PATH="$PLUGIN_DIR/pubkey/omado-release.pub"
-API_URL="https://api.github.com/repos/nicodiaz101/omado/releases/latest"
+API_URL_LATEST="https://api.github.com/repos/nicodiaz101/omado/releases/latest"
+API_URL_LTSC="https://api.github.com/repos/nicodiaz101/omado/releases?per_page=30"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omado-plugin"
+CHANNEL_FILE="$STATE_DIR/channel"
 ISSUES_URL="https://github.com/nicodiaz101/omado/issues/new"
 USER_AGENT="omado-plugin/3.0.0"
+
+validate_channel() {
+    local ch="${1:-}"
+    case "$ch" in
+        latest|ltsc) echo "$ch" ;;
+        *)
+            echo "Invalid channel (expected latest or ltsc): $ch" >&2
+            exit 1
+            ;;
+    esac
+}
+
+read_saved_channel() {
+    if [[ -f "$CHANNEL_FILE" && ! -L "$CHANNEL_FILE" ]]; then
+        local raw
+        raw="$(head -n 1 "$CHANNEL_FILE" 2>/dev/null | tr -d '[:space:]')"
+        if [[ "$raw" == "latest" || "$raw" == "ltsc" ]]; then
+            echo "$raw"
+            return
+        fi
+    fi
+    echo ""
+}
+
+write_saved_channel() {
+    local ch
+    ch="$(validate_channel "$1")"
+    mkdir -p "$STATE_DIR"
+    chmod 700 "$STATE_DIR"
+    if [[ -L "$STATE_DIR" ]]; then
+        echo "Refusing symlink state directory: $STATE_DIR" >&2
+        exit 1
+    fi
+    local tmp="$STATE_DIR/.channel.$$"
+    printf '%s\n' "$ch" > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$CHANNEL_FILE"
+}
+
+cmd_set_channel() {
+    local ch
+    ch="$(validate_channel "${1:-ltsc}")"
+    write_saved_channel "$ch"
+    echo "Channel set to $ch."
+}
 
 PRIVATE_TMP=""
 cleanup() {
@@ -134,13 +182,14 @@ cmd_status() {
         ufw_present="true"
     fi
 
-    local arch
+    local arch saved_ch
     arch="$(uname -m)"
+    saved_ch="$(read_saved_channel)"
 
-    python3 - "$bin" "$kind" "$ver" "$major" "$daemon_active" "$daemon_enabled" "$upd_json" "$ufw_present" "$arch" <<'PY'
+    python3 - "$bin" "$kind" "$ver" "$major" "$daemon_active" "$daemon_enabled" "$upd_json" "$ufw_present" "$arch" "$saved_ch" <<'PY'
 import json, sys
 
-bin_path, kind, ver, major_s, d_active_s, d_enabled_s, upd_raw, ufw_present_s, arch = sys.argv[1:10]
+bin_path, kind, ver, major_s, d_active_s, d_enabled_s, upd_raw, ufw_present_s, arch, saved_ch = sys.argv[1:11]
 installed = bool(bin_path)
 major = int(major_s) if major_s.isdigit() else 0
 daemon_active = (d_active_s == "true")
@@ -152,6 +201,7 @@ latest_version = ""
 requires_major = False
 update_state = "idle"
 release_notes_url = ""
+daemon_channel = ""
 
 if upd_raw and len(upd_raw) <= 65536:
     try:
@@ -166,8 +216,23 @@ if upd_raw and len(upd_raw) <= 65536:
             update_state = st if isinstance(st, str) else "idle"
             rn = inner.get("releaseNotesUrl", "")
             release_notes_url = rn if isinstance(rn, str) and rn.startswith("https://") else ""
+            dc = inner.get("channel", "")
+            if dc in ("latest", "ltsc"):
+                daemon_channel = dc
     except Exception:
         pass
+
+if daemon_channel in ("latest", "ltsc"):
+    channel = daemon_channel
+    ltsc_pinned = (daemon_channel == "ltsc")
+elif saved_ch in ("latest", "ltsc"):
+    channel = saved_ch
+    ltsc_pinned = (saved_ch == "ltsc")
+else:
+    channel = "ltsc" if (0 < major < 3) else "latest"
+    ltsc_pinned = False
+
+is_major_2x = installed and (0 < major < 3)
 
 out = {
     "installed": installed,
@@ -176,8 +241,11 @@ out = {
     "version": ver,
     "majorVersion": major,
     "arch": arch,
+    "channel": channel,
+    "ltscPinned": ltsc_pinned,
     "needsSetup": not installed,
-    "needsMajorUpgrade": installed and (0 < major < 3),
+    "needsMajorUpgrade": False,
+    "majorUpgradeAvailable": is_major_2x,
     "daemonActive": daemon_active,
     "daemonEnabled": daemon_enabled,
     "updateAvailable": update_available,
@@ -205,10 +273,18 @@ DL_REL_VER=""
 DL_ART_PATH=""
 
 download_verified_asset() {
-    local mode="$1" # "pacman" or "user-local"
-    local arch
+    local mode="$1"    # "pacman" or "user-local"
+    local channel="${2:-latest}" # "latest" or "ltsc"
+    channel="$(validate_channel "$channel")"
+    local arch api_url
     arch="$(detect_arch)"
     make_private_tmp
+
+    if [[ "$channel" == "ltsc" ]]; then
+        api_url="$API_URL_LTSC"
+    else
+        api_url="$API_URL_LATEST"
+    fi
 
     if [[ ! -f "$PUBKEY_PATH" ]]; then
         echo "Missing release public key: $PUBKEY_PATH" >&2
@@ -217,24 +293,56 @@ download_verified_asset() {
 
     local meta_json="$PRIVATE_TMP/release.json"
     curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-        --max-redirs 3 --connect-timeout 10 --max-time 30 --max-filesize 1048576 \
+        --max-redirs 3 --connect-timeout 10 --max-time 30 --max-filesize 2097152 \
         -H "Accept: application/vnd.github+json" \
         -H "User-Agent: $USER_AGENT" \
-        "$API_URL" -o "$meta_json"
+        "$api_url" -o "$meta_json"
 
     local resolved
-    resolved="$(python3 - "$meta_json" "$arch" "$mode" <<'PY'
+    resolved="$(python3 - "$meta_json" "$arch" "$mode" "$channel" <<'PY'
 import json, re, sys
 
-meta_path, arch, mode = sys.argv[1:4]
+meta_path, arch, mode, channel = sys.argv[1:5]
 with open(meta_path, "r", encoding="utf-8") as f:
-    data = json.load(f)
+    raw = json.load(f)
 
-tag = str(data.get("tag_name", "")).strip()
-if tag.startswith("v"):
-    tag = tag[1:]
-if not re.match(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$", tag):
-    sys.exit("Invalid release version tag")
+def parse_tag(obj):
+    if not isinstance(obj, dict):
+        return None
+    if obj.get("draft") or obj.get("prerelease"):
+        return None
+    tag = str(obj.get("tag_name", "")).strip()
+    if tag.startswith(("v", "V")):
+        tag = tag[1:]
+    m = re.match(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$", tag)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))), tag
+
+if isinstance(raw, list):
+    candidates = []
+    for entry in raw:
+        parsed = parse_tag(entry)
+        if not parsed:
+            continue
+        ver_tuple, tag = parsed
+        if channel == "ltsc" and ver_tuple[0] != 2:
+            continue
+        candidates.append((ver_tuple, tag, entry))
+    if not candidates:
+        sys.exit(f"No stable release found for channel '{channel}'")
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    _, tag, data = candidates[0]
+elif isinstance(raw, dict):
+    parsed = parse_tag(raw)
+    if not parsed:
+        sys.exit("Invalid release version tag")
+    ver_tuple, tag = parsed
+    if channel == "ltsc" and ver_tuple[0] != 2:
+        sys.exit("Latest release does not match LTSC (2.x)")
+    data = raw
+else:
+    sys.exit("Invalid release metadata JSON")
 
 assets = data.get("assets", [])
 if not isinstance(assets, list):
@@ -359,12 +467,21 @@ install_user_local_tarball() {
 }
 
 cmd_install_or_update() {
-    local bin kind mode
+    local requested_channel="${1:-}"
+    local bin kind mode channel
     bin="$(find_omado_bin)"
     kind="$(detect_install_kind "$bin")"
     if [[ "$kind" == "dev" ]]; then
         echo "Development build detected at $bin; automatic replacement is disabled." >&2
         exit 1
+    fi
+    if [[ -n "$requested_channel" ]]; then
+        channel="$(validate_channel "$requested_channel")"
+    else
+        channel="$(read_saved_channel)"
+        if [[ -z "$channel" ]]; then
+            channel="latest"
+        fi
     fi
     if [[ "$kind" == "user-local" ]]; then
         mode="user-local"
@@ -372,17 +489,18 @@ cmd_install_or_update() {
         mode="pacman"
     fi
 
-    download_verified_asset "$mode"
+    download_verified_asset "$mode" "$channel"
     local rel_ver="$DL_REL_VER"
     local art_path="$DL_ART_PATH"
 
     if [[ "$mode" == "user-local" ]]; then
         install_user_local_tarball "$art_path"
+        write_saved_channel "$channel"
         if command -v systemctl >/dev/null 2>&1; then
             systemctl --user daemon-reload
             systemctl --user enable --now omado.service || systemctl --user restart omado.service
         fi
-        echo "Installed verified OmaDo v$rel_ver (user-local)."
+        echo "Installed verified OmaDo v$rel_ver (user-local, $channel)."
         return
     fi
 
@@ -404,12 +522,13 @@ cmd_install_or_update() {
         exit "$rc"
     fi
 
+    write_saved_channel "$channel"
     if command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload
         systemctl --user enable omado.service >/dev/null 2>&1 || true
         systemctl --user restart omado.service
     fi
-    echo "Installed verified OmaDo v$rel_ver."
+    echo "Installed verified OmaDo v$rel_ver ($channel)."
 }
 
 cmd_allow_lan() {
@@ -470,12 +589,13 @@ action="${1:-status}"
 shift || true
 case "$action" in
     status) cmd_status ;;
-    setup|update) cmd_install_or_update ;;
+    setup|update) cmd_install_or_update "${1:-}" ;;
+    set-channel) cmd_set_channel "${1:-}" ;;
     start-daemon) cmd_start_daemon ;;
     allow-lan) cmd_allow_lan ;;
     issue-url) cmd_issue_url "${1:-}" ;;
     *)
-        echo "Usage: omado-helper {status|setup|start-daemon|update|allow-lan|issue-url}" >&2
+        echo "Usage: omado-helper {status|setup [latest|ltsc]|update [latest|ltsc]|set-channel <latest|ltsc>|start-daemon|allow-lan|issue-url}" >&2
         exit 1
         ;;
 esac
